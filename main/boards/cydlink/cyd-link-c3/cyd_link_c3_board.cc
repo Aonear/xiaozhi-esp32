@@ -282,7 +282,7 @@ public:
                 return true;
             });
         mcp.AddTool("self.cyd.take_screenshot",
-            "Take a screenshot of the dashboard screen and send it to the user's Telegram/Drive.",
+            "Take a screenshot of the dashboard screen and save it to the user's Google Drive (it is NOT sent to Telegram).",
             PropertyList(),
             [](const PropertyList&) -> ReturnValue {
                 uint8_t b[1] = {4};
