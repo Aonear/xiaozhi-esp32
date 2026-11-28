@@ -265,6 +265,7 @@ void ShotTask(void*) {
             if (ol + 640 > sizeof(out)) { if (!http->Write(out, ol)) { fail = true; break; } ol = 0; }
             ol += B64(bgr, 480, out + ol);
             got++;
+            if (row.half == 1) ShotAck(11, row.y);
         }
         if (fail) { http->Close(); break; }
         out[ol++] = '"'; out[ol++] = '}';
@@ -293,7 +294,7 @@ void ShotRequest(const uint8_t* p, uint16_t n) {
         ShotRow r;
         r.y = p[2] | (p[3] << 8); r.half = p[4];
         memcpy(r.d, p + 5, 320);
-        if (xQueueSend(g_shotq, &r, pdMS_TO_TICKS(3000)) == pdTRUE && r.half == 1) ShotAck(11, r.y);
+        xQueueSend(g_shotq, &r, pdMS_TO_TICKS(3000));      // konfirmasi dikirim ShotTask setelah baris diproses (tekanan balik)
     }
 }
 
