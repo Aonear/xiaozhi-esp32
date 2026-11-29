@@ -368,7 +368,9 @@
       stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $("#facing").value, width:{ideal:1280}, height:{ideal:720} }, audio:false });
     } catch(e){ $("#procStatus").textContent = "Kamera ditolak/gagal: "+e.message; $("#btnStart").disabled=false; return; }
     vid.srcObject = stream;
-    await new Promise(function(r){ vid.onloadedmetadata = r; });
+    try { await vid.play(); } catch(e){ /* diabaikan: sudah autoplay atau akan main setelah metadata */ }
+    await new Promise(function(r){ if (vid.readyState >= 2) r(); else vid.onloadedmetadata = r; });
+    try { await vid.play(); } catch(e){}
     sizeCanvas();
     startLocation();
     if (!session){
