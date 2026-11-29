@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Penghitung Trafik Live</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222c; --line:#2a2f3a;
+    --fg:#e7eaf0; --fg-dim:#9aa3b2; --accent:#4f8cff; --accent2:#22c55e; --danger:#ef4444;
+    font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);height:100%}
+  body{padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom,0px));max-width:720px;margin:0 auto}
+  h1{font-size:19px;margin:0 0 2px}
+  p.sub{color:var(--fg-dim);font-size:13px;margin:0 0 16px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .stage{position:relative;width:100%;background:#000;border-radius:10px;overflow:hidden;touch-action:none}
+  video,canvas.sizer{display:block;width:100%;height:auto;visibility:hidden;position:absolute}
+  canvas.overlay{position:absolute;inset:0;width:100%;height:100%}
+  .hint{font-size:12px;color:var(--fg-dim);margin-top:6px}
+  button{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:14px;font-weight:600;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.stop{background:var(--danger);border-color:var(--danger);color:#fff}
+  button:disabled{opacity:.45;cursor:default}
+  .status{font-size:12px;color:var(--fg-dim);margin-top:8px}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:4px}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--fg-dim);font-weight:600;font-size:12px}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .opts{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--fg-dim)}
+  .opts label{display:flex;gap:6px;align-items:center}
+  select{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+  .foot{font-size:11px;color:var(--fg-dim);text-align:center;margin-top:14px;line-height:1.6}
+</style>
+</head>
+<body>
+  <h1>Penghitung Trafik Live</h1>
+  <p class="sub">Langsung dari kamera HP, dengan watermark waktu dan lokasi.</p>
+
+  <div class="panel">
+    <div class="stage" id="stage">
+      <video id="vid" playsinline muted autoplay></video>
+      <canvas class="overlay" id="ov"></canvas>
+    </div>
+    <p class="hint" id="lineHint">Tarik dua titik garis kuning supaya melintang jalan.</p>
+    <div class="opts">
+      <label><input type="checkbox" id="chk0" checked> Pejalan kaki</label>
+      <label><input type="checkbox" id="chk1" checked> Sepeda</label>
+      <label><input type="checkbox" id="chk2" checked> Motor</label>
+      <label><input type="checkbox" id="chk3" checked> Mobil</label>
+      <span>Ukuran model:
+        <select id="imgsz">
+          <option value="384">384 (paling lancar)</option>
+          <option value="480" selected>480 (seimbang)</option>
+          <option value="640">640 (lebih akurat, bisa patah-patah)</option>
+        </select>
+      </span>
+      <span>Kamera:
+        <select id="facing">
+          <option value="environment" selected>Belakang</option>
+          <option value="user">Depan</option>
+        </select>
+      </span>
+      <label><input type="checkbox" id="chkWm" checked> Watermark jam & lokasi</label>
+      <span>Rekam:
+        <select id="recMode">
+          <option value="raw">Video polos</option>
+          <option value="annot" selected>Dengan kotak & watermark</option>
+        </select>
+      </span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="btnStart">Mulai kamera</button>
+      <button class="stop" id="btnStop" disabled>Berhenti</button>
+      <button id="btnReset" disabled>Ulang hitungan</button>
+      <button id="btnRec" disabled>Mulai rekam</button>
+    </div>
+    <div class="status" id="procStatus">Siap. Model dimuat saat kamera dinyalakan.</div>
+  </div>
+
+  <div class="panel" id="panelResult">
+    <table>
+      <thead><tr><th>Kelas</th><th class="num">Arah A</th><th class="num">Arah B</th><th class="num">Total</th></tr></thead>
+      <tbody id="resultBody"></tbody>
+    </table>
+  </div>
+
+  <div class="foot">Diproses langsung di HP, tidak direkam atau diunggah ke mana pun.<br>Model: <a href="https://huggingface.co/mzku/yolo11s-coco-onnx-dynamic-simplify-nms" style="color:var(--fg-dim)">yolo11s (COCO, AGPL-3.0)</a> · Peta: &copy; OpenStreetMap kontributor</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.20.1/ort.min.js"></script>
+<script>
+(function(){
+  "use strict";
+  var MODEL_URL = "https://huggingface.co/mzku/yolo11s-coco-onnx-dynamic-simplify-nms/resolve/main/yolo11s_dynamic_simplify_nms.onnx";
+  var COCO = {0:"person",1:"bicycle",2:"car",3:"motorcycle",5:"bus",7:"truck"};
+  function kelasOf(c){ if(c===0) return 0; if(c===1) return 1; if(c===3) return 2; if(c===2||c===5||c===7) return 3; return -1; }
+  var KLABEL = ["Pejalan kaki","Sepeda","Motor","Mobil"];
+  var KCHK = ["#chk0","#chk1","#chk2","#chk3"];
+
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.wasmPaths = "https://cdnjs.cloudflare.com/ajax/libs/onnxruntime-web/1.20.1/";
+
+  function $(s){ return document.querySelector(s); }
+  var vid = $("#vid"), ov = $("#ov"), stage = $("#stage");
+  var octx = ov.getContext("2d");
+  var session = null, stream = null;
+  var line = null, dragPt = null;
+  var running = false;
+
+  // ---------- watermark: jam + GPS + alamat + peta kecil ----------
+  var wm = { lat:null, lon:null, acc:null, address:"", mapImg:null, lastGeo:0 };
+  function startLocation(){
+    if (!navigator.geolocation) return;
+    navigator.geolocation.watchPosition(function(p){
+      wm.lat = p.coords.latitude; wm.lon = p.coords.longitude; wm.acc = p.coords.accuracy;
+      var now = Date.now();
+      if (now - wm.lastGeo > 45000){ wm.lastGeo = now; reverseGeocode(wm.lat, wm.lon); loadMapThumb(wm.lat, wm.lon); }
+    }, function(e){ $("#procStatus").textContent = "Lokasi tidak tersedia: " + e.message; }, { enableHighAccuracy:true, maximumAge:10000 });
+  }
+  function reverseGeocode(lat, lon){
+    fetch("https://nominatim.openstreetmap.org/reverse?format=json&lat="+lat+"&lon="+lon+"&zoom=18&addressdetails=1")
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        var a = j.address || {};
+        var l1 = [a.road, a.house_number].filter(Boolean).join(" No.");
+        var l2 = [a.village || a.suburb, a.city_district || a.subdistrict].filter(Boolean).join(", ");
+        var l3 = [a.county || a.city, a.state].filter(Boolean).join(", ");
+        wm.address = [l1,l2,l3].filter(Boolean);
+      }).catch(function(){});
+  }
+  function loadMapThumb(lat, lon){
+    var img = new Image(); img.crossOrigin = "anonymous";
+    img.onload = function(){ wm.mapImg = img; };
+    img.src = "https://staticmap.openstreetmap.de/staticmap.php?center="+lat+","+lon+"&zoom=16&size=90x90&maptype=mapnik&markers="+lat+","+lon+",red-pushpin";
+  }
+  function fmtCoord(lat, lon, acc){
+    var la = Math.abs(lat).toFixed(6)+(lat<0?"S":"N");
+    var lo = Math.abs(lon).toFixed(6)+(lon<0?"W":"E");
+    var ac = acc!=null ? "±"+acc.toFixed(2).replace(".",",")+"m" : "";
+    return la+" "+lo+" "+ac;
+  }
+  function drawWatermark(){
+    if (!$("#chkWm").checked) return;
+    var w = ov.width, h = ov.height;
+    var pad = 10, lh = Math.max(13, Math.round(w*0.022));
+    var lines = [];
+    var d = new Date();
+    lines.push(d.toLocaleDateString("id-ID", {weekday:"long", day:"2-digit", month:"long", year:"numeric"}) + " " + d.toLocaleTimeString("id-ID"));
+    if (wm.lat!=null) lines.push(fmtCoord(wm.lat, wm.lon, wm.acc));
+    (wm.address||[]).forEach(function(s){ lines.push(s); });
+    var mapSz = wm.mapImg ? Math.round(lh*3.6) : 0;
+    var boxW = Math.min(w*0.78, 430);
+    var boxH = lines.length*lh + pad*2;
+    var bx = w - boxW - pad, by = h - boxH - pad;
+    octx.fillStyle = "rgba(0,0,0,0.42)";
+    octx.fillRect(bx, by, boxW, boxH);
+    octx.textBaseline = "top"; octx.font = (lh*0.78)+"px sans-serif"; octx.fillStyle = "#fff";
+    var tx = bx + pad + mapSz + (mapSz?8:0);
+    for (var i=0;i<lines.length;i++) octx.fillText(lines[i], tx, by + pad + i*lh);
+    if (wm.mapImg) octx.drawImage(wm.mapImg, bx+pad, by + (boxH-mapSz)/2, mapSz, mapSz);
+  }
+
+  // ---------- garis hitung ----------
+  function sizeCanvas(){
+    ov.width = vid.videoWidth; ov.height = vid.videoHeight;
+    var r = stage.getBoundingClientRect(); ov.style.width = r.width+"px";
+    if (!line) line = { ax: ov.width*0.1, ay: ov.height*0.6, bx: ov.width*0.9, by: ov.height*0.6 };
+  }
+  function toVideoCoord(cx,cy){
+    var r = ov.getBoundingClientRect();
+    return { x:(cx-r.left)*(ov.width/r.width), y:(cy-r.top)*(ov.height/r.height) };
+  }
+  ov.addEventListener("pointerdown", function(e){
+    if (!line) return;
+    var p = toVideoCoord(e.clientX,e.clientY);
+    var da=Math.hypot(p.x-line.ax,p.y-line.ay), db=Math.hypot(p.x-line.bx,p.y-line.by);
+    dragPt = Math.min(da,db) < 40*(ov.width/ov.getBoundingClientRect().width) ? (da<db?"a":"b") : null;
+  });
+  ov.addEventListener("pointermove", function(e){
+    if (!dragPt) return;
+    var p = toVideoCoord(e.clientX,e.clientY);
+    line[dragPt+"x"]=Math.max(0,Math.min(ov.width,p.x)); line[dragPt+"y"]=Math.max(0,Math.min(ov.height,p.y));
+  });
+  window.addEventListener("pointerup", function(){ dragPt=null; });
+
+  // ---------- model ----------
+  var letter = null;
+  var preC = document.createElement("canvas");
+  function preprocess(sz){
+    var vw=vid.videoWidth, vh=vid.videoHeight;
+    var scale=Math.min(sz/vw,sz/vh), nw=Math.round(vw*scale), nh=Math.round(vh*scale);
+    var padx=Math.floor((sz-nw)/2), pady=Math.floor((sz-nh)/2);
+    preC.width=sz; preC.height=sz;
+    var cx=preC.getContext("2d");
+    cx.fillStyle="rgb(114,114,114)"; cx.fillRect(0,0,sz,sz);
+    cx.drawImage(vid,0,0,vw,vh,padx,pady,nw,nh);
+    var img=cx.getImageData(0,0,sz,sz).data, n=sz*sz;
+    var data=new Float32Array(n*3);
+    for (var i=0;i<n;i++){ data[i]=img[i*4]/255; data[n+i]=img[i*4+1]/255; data[2*n+i]=img[i*4+2]/255; }
+    letter={scale:scale,padx:padx,pady:pady};
+    return new ort.Tensor("float32",data,[1,3,sz,sz]);
+  }
+  function toOrig(x,y){ return {x:(x-letter.padx)/letter.scale, y:(y-letter.pady)/letter.scale}; }
+  function iou(a,b){
+    var x1=Math.max(a.x1,b.x1),y1=Math.max(a.y1,b.y1),x2=Math.min(a.x2,b.x2),y2=Math.min(a.y2,b.y2);
+    var inter=Math.max(0,x2-x1)*Math.max(0,y2-y1);
+    var ua=(a.x2-a.x1)*(a.y2-a.y1)+(b.x2-b.x1)*(b.y2-b.y1)-inter;
+    return ua>0?inter/ua:0;
+  }
+  function containsCenter(outer,inner){
+    var cx=(inner.x1+inner.x2)/2, cy=(inner.y1+inner.y2)/2;
+    return cx>=outer.x1&&cx<=outer.x2&&cy>=outer.y1&&cy<=outer.y2;
+  }
+  async function runFrame(sz, confTh){
+    var tensor = preprocess(sz);
+    var feeds={}; feeds[session.inputNames[0]]=tensor;
+    var out = await session.run(feeds);
+    var o = out[session.outputNames[0]];
+    var data=o.data, dims=o.dims, cols=dims[dims.length-1], rows=data.length/cols;
+    var dets=[];
+    for (var i=0;i<rows;i++){
+      var b=i*cols, score=data[b+4], cls=Math.round(data[b+5]);
+      if (score<confTh || !(cls in COCO)) continue;
+      var p1=toOrig(data[b],data[b+1]), p2=toOrig(data[b+2],data[b+3]);
+      dets.push({x1:p1.x,y1:p1.y,x2:p2.x,y2:p2.y,cocoClass:cls});
+    }
+    var veh = dets.filter(function(d){ return d.cocoClass===1||d.cocoClass===3; });
+    dets = dets.filter(function(d){
+      if (d.cocoClass!==0) return true;
+      for (var j=0;j<veh.length;j++) if (containsCenter(veh[j],d)||iou(d,veh[j])>0.2) return false;
+      return true;
+    });
+    return dets;
+  }
+
+  // ---------- tracker + hitung ----------
+  var tracks=[], nextId=1, counts={};
+  function resetCounts(){ counts={}; tracks=[]; nextId=1; for (var k=0;k<4;k++) counts[k]={A:0,B:0}; renderTable(); }
+  function sideOf(px,py){
+    var vx=line.bx-line.ax, vy=line.by-line.ay;
+    return (vx*(py-line.ay)-vy*(px-line.ax))>=0 ? 1 : -1;
+  }
+  function crossesSegment(x1,y1,x2,y2){
+    function ccw(ax,ay,bx,by,cx,cy){ return (cx-ax)*(by-ay)-(bx-ax)*(cy-ay); }
+    var d1=ccw(line.ax,line.ay,line.bx,line.by,x1,y1), d2=ccw(line.ax,line.ay,line.bx,line.by,x2,y2);
+    var d3=ccw(x1,y1,x2,y2,line.ax,line.ay), d4=ccw(x1,y1,x2,y2,line.bx,line.by);
+    return (d1*d2<0)&&(d3*d4<0);
+  }
+  function updateTracks(dets){
+    var used=new Array(dets.length).fill(false);
+    tracks.forEach(function(tr){
+      var best=-1,bestD=1e9;
+      for (var i=0;i<dets.length;i++){
+        if (used[i]) continue;
+        var d=dets[i]; if (kelasOf(d.cocoClass)!==tr.kelas) continue;
+        var cx=(d.x1+d.x2)/2, cy=(d.y1+d.y2)/2, dist=Math.hypot(cx-tr.cx,cy-tr.cy);
+        var diag=Math.hypot(d.x2-d.x1,d.y2-d.y1);
+        if (dist<diag*1.8 && dist<bestD){ bestD=dist; best=i; }
+      }
+      if (best>=0){
+        var d=dets[best]; used[best]=true;
+        var ncx=(d.x1+d.x2)/2, ncy=(d.y1+d.y2)/2;
+        if (!tr.counted && crossesSegment(tr.cx,tr.cy,ncx,ncy)){
+          var side = sideOf(ncx,ncy)>0 ? "A":"B";
+          counts[tr.kelas][side]++; tr.counted=true;
+        }
+        tr.cx=ncx; tr.cy=ncy; tr.miss=0; tr.box=d;
+      } else tr.miss=(tr.miss||0)+1;
+    });
+    tracks = tracks.filter(function(t){ return (t.miss||0)<8; });
+    for (var i=0;i<dets.length;i++){
+      if (used[i]) continue;
+      var d=dets[i], k=kelasOf(d.cocoClass); if (k<0||!$(KCHK[k]).checked) continue;
+      tracks.push({id:nextId++,kelas:k,cx:(d.x1+d.x2)/2,cy:(d.y1+d.y2)/2,miss:0,counted:false,box:d});
+    }
+  }
+  function renderTable(){
+    var body=$("#resultBody"); body.innerHTML="";
+    for (var k=0;k<4;k++){
+      var a=counts[k].A,b=counts[k].B;
+      var tr=document.createElement("tr");
+      tr.innerHTML="<td>"+KLABEL[k]+"</td><td class='num'>"+a+"</td><td class='num'>"+b+"</td><td class='num'><b>"+(a+b)+"</b></td>";
+      body.appendChild(tr);
+    }
+  }
+
+  function drawFrame(dets){
+    octx.clearRect(0,0,ov.width,ov.height);
+    var col={0:"#fb923c",1:"#38bdf8",2:"#f87171",3:"#a78bfa"};
+    (dets||[]).forEach(function(d){
+      var k=kelasOf(d.cocoClass); if (k<0) return;
+      octx.strokeStyle=col[k]; octx.lineWidth=3;
+      octx.strokeRect(d.x1,d.y1,d.x2-d.x1,d.y2-d.y1);
+      octx.fillStyle=col[k]; octx.font="16px sans-serif";
+      octx.fillText(KLABEL[k], d.x1+2, Math.max(14,d.y1-4));
+    });
+    if (line){
+      octx.strokeStyle="#facc15"; octx.lineWidth=4;
+      octx.beginPath(); octx.moveTo(line.ax,line.ay); octx.lineTo(line.bx,line.by); octx.stroke();
+      [[line.ax,line.ay],[line.bx,line.by]].forEach(function(p){ octx.fillStyle="#facc15"; octx.beginPath(); octx.arc(p[0],p[1],10,0,7); octx.fill(); });
+    }
+    drawWatermark();
+  }
+
+  // ---------- rekam ----------
+  var recC = document.createElement("canvas"), recCtx = recC.getContext("2d");
+  var recorder = null, recChunks = [], recOn = false;
+  function pickMime(){
+    var opts = ["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"];
+    for (var i=0;i<opts.length;i++) if (MediaRecorder.isTypeSupported(opts[i])) return opts[i];
+    return "";
+  }
+  function startRecording(){
+    var mode = $("#recMode").value;
+    var srcStream;
+    if (mode === "raw"){
+      srcStream = stream;
+    } else {
+      recC.width = ov.width; recC.height = ov.height;
+      srcStream = recC.captureStream(30);
+    }
+    recChunks = [];
+    var mime = pickMime();
+    try { recorder = new MediaRecorder(srcStream, mime ? {mimeType:mime, videoBitsPerSecond:4000000} : undefined); }
+    catch(e){ $("#procStatus").textContent = "Gagal mulai rekam: "+e.message; return; }
+    recorder.ondataavailable = function(e){ if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = function(){
+      var blob = new Blob(recChunks, {type: mime || "video/webm"});
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "trafik_" + Date.now() + ".webm";
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    recorder.start(1000);
+    recOn = true; $("#btnRec").textContent = "Berhenti rekam";
+  }
+  function stopRecording(){
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    recOn = false; $("#btnRec").textContent = "Mulai rekam";
+  }
+  $("#btnRec").addEventListener("click", function(){ recOn ? stopRecording() : startRecording(); });
+
+  var loopReq = false;
+  async function loop(){
+    if (!running) return;
+    var sz = parseInt($("#imgsz").value,10);
+    var t0 = performance.now();
+    var dets = await runFrame(sz, 0.3);
+    updateTracks(dets);
+    drawFrame(dets);
+    renderTable();
+    if (recOn && $("#recMode").value !== "raw"){
+      recCtx.drawImage(vid,0,0,recC.width,recC.height);
+      recCtx.drawImage(ov,0,0,recC.width,recC.height);
+    }
+    var ms = (performance.now()-t0).toFixed(0);
+    $("#procStatus").textContent = "Berjalan — " + ms + " ms/frame (≈" + (1000/ms).toFixed(1) + " fps)";
+    requestAnimationFrame(loop);
+  }
+
+  $("#btnStart").addEventListener("click", async function(){
+    $("#btnStart").disabled = true;
+    $("#procStatus").textContent = "Meminta izin kamera...";
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $("#facing").value, width:{ideal:1280}, height:{ideal:720} }, audio:false });
+    } catch(e){ $("#procStatus").textContent = "Kamera ditolak/gagal: "+e.message; $("#btnStart").disabled=false; return; }
+    vid.srcObject = stream;
+    await new Promise(function(r){ vid.onloadedmetadata = r; });
+    sizeCanvas();
+    startLocation();
+    if (!session){
+      $("#procStatus").textContent = "Mengunduh model (sekali saja)...";
+      try { session = await ort.InferenceSession.create(MODEL_URL, { executionProviders:["wasm"] }); }
+      catch(e){ $("#procStatus").textContent = "Gagal memuat model: "+e.message; $("#btnStart").disabled=false; return; }
+    }
+    resetCounts();
+    running = true;
+    $("#btnStop").disabled=false; $("#btnReset").disabled=false; $("#btnRec").disabled=false;
+    loop();
+  });
+  $("#btnStop").addEventListener("click", function(){
+    running = false;
+    if (recOn) stopRecording();
+    if (stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
+    $("#btnStart").disabled=false; $("#btnStop").disabled=true; $("#btnRec").disabled=true;
+    $("#procStatus").textContent = "Dihentikan.";
+  });
+  $("#btnReset").addEventListener("click", resetCounts);
+  window.addEventListener("resize", function(){ if (vid.videoWidth) sizeCanvas(); });
+})();
+</script>
+</body>
+</html>
