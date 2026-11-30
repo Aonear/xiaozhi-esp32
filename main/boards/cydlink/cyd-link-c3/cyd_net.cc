@@ -326,6 +326,25 @@ void FetchTask(void* a) {
     xSemaphoreGive(j->done);
     vTaskDelete(nullptr);
 }
+struct PostJob { const char* url; const std::string* body; int timeout; bool ok; SemaphoreHandle_t done; };
+void PostTask(void* a) {
+    PostJob* j = (PostJob*)a;
+    auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
+    if (http) {
+        http->SetTimeout(j->timeout);
+        http->SetHeader("Content-Type", "application/json");
+        http->SetHeader("User-Agent", "CYD-Dash/1.0");
+        if (http->Open("POST", j->url)) {
+            if (http->Write(j->body->data(), j->body->size()) && http->Write("", 0)) {
+                auto st = http->GetStatusCode();
+                j->ok = st && (*st == 200 || *st == 302 || *st == 301 || *st == 303);
+            }
+            http->Close();
+        }
+    }
+    xSemaphoreGive(j->done);
+    vTaskDelete(nullptr);
+}
 std::atomic<uint32_t> g_tg_ack{0};
 void TgTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(30000));
@@ -431,6 +450,16 @@ void CydNet::OnRequest(const uint8_t* p, uint16_t n) {
 }
 
 bool CydNet::Busy() { return g_busy.load() || g_shot_run.load(); }
+
+bool CydNet::PostJson(const char* url, const std::string& body, int timeout_ms) {
+    if (esp_get_free_heap_size() < 45000) return false;
+    PostJob j{url, &body, timeout_ms, false, xSemaphoreCreateBinary()};
+    if (!j.done) return false;
+    if (xTaskCreate(PostTask, "cyd_post", 8192, &j, 3, nullptr) != pdPASS) { vSemaphoreDelete(j.done); return false; }
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
+    return j.ok;
+}
 
 bool CydNet::FetchText(const char* url, std::string& out, size_t cap, int timeout_ms) {
     if (esp_get_free_heap_size() < 45000) return false;

@@ -11,6 +11,8 @@ namespace CydNet {
     bool Busy();                                   // ada permintaan aktif (WiFi jangan masuk hemat daya)
     // GET sederhana untuk alat AI (blocking, task sendiri); false jika RAM kurang/gagal.
     bool FetchText(const char* url, std::string& out, size_t cap, int timeout_ms);
+    // POST JSON sederhana untuk alat AI (blocking, task sendiri); true kalau status 200. Dipakai mis. kirim pesan Telegram lewat Apps Script.
+    bool PostJson(const char* url, const std::string& body, int timeout_ms);
     void OnRequest(const uint8_t* p, uint16_t n);  // dipanggil tugas UART (tidak boleh memblokir)
 }
 

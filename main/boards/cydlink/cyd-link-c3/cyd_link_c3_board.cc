@@ -282,12 +282,30 @@ public:
                 return true;
             });
         mcp.AddTool("self.cyd.take_screenshot",
-            "Take a screenshot of the dashboard screen and save it to the user's Google Drive (it is NOT sent to Telegram).",
+            "Take a screenshot of the dashboard screen. It is saved to the user's Google Drive AND forwarded to the user's Telegram.",
             PropertyList(),
             [](const PropertyList&) -> ReturnValue {
                 uint8_t b[1] = {4};
                 CydLink::GetInstance().SendCmd(b, 1);
                 return true;
+            });
+        mcp.AddTool("self.cyd.send_telegram_message",
+            "Send a short text message to the user's own Telegram chat (not a screenshot). Use it to send reminders, results or anything the user asks to be sent to Telegram.",
+            PropertyList({Property("text", kPropertyTypeString)}),
+            [](const PropertyList& p) -> ReturnValue {
+                std::string url = CydSetup::Get("su", ""), tok = CydSetup::Get("sk", "");
+                if (url.compare(0, 4, "http") != 0 || tok.empty()) return "Belum diatur (URL/token Apps Script kosong)";
+                std::string t = p["text"].value<std::string>();
+                if (t.size() > 500) t.resize(500);
+                cJSON* root = cJSON_CreateObject();
+                cJSON_AddStringToObject(root, "token", tok.c_str());
+                cJSON_AddStringToObject(root, "pesan", t.c_str());
+                char* js = cJSON_PrintUnformatted(root);
+                std::string body = js ? js : "{}";
+                if (js) cJSON_free(js);
+                cJSON_Delete(root);
+                bool ok = CydNet::PostJson(url.c_str(), body, 10000);
+                return ok ? ReturnValue(true) : ReturnValue(std::string("Gagal mengirim ke Telegram"));
             });
         mcp.AddTool("self.cyd.media_control",
             "Control phone media playback from the dashboard. action: 'playpause', 'next' or 'previous'.",
