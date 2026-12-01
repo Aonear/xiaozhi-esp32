@@ -127,6 +127,8 @@ public:
     void StopAudioUrl();
     // Dari task lain: akhiri percakapan AI (setelah AI selesai bicara) lalu tunggu sampai idle. false kalau lewat max_ms.
     bool EndConversationAndWaitIdle(int max_ms);
+    // Dari task lain, saat idle: matikan wake word dan lepas modelnya (melegakan RAM untuk HTTPS), atau pulihkan lagi.
+    void SuspendWakeWord(bool suspend);
     bool IsAudioUrlPlaying() const { return notify_player_.IsBusy(); }
     
     /**

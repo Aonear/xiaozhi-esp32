@@ -103,10 +103,12 @@ void YtTask(void* arg) {
     if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
     std::string url, title;
     bool idle = app.EndConversationAndWaitIdle(25000);        // tunggu Boxmy selesai bicara; RAM lebih lega saat idle
+    if (idle) app.SuspendWakeWord(true);                       // model wake word memakan puluhan KB RAM: lepas dulu selama HTTPS
     ESP_LOGI(TAG, "mulai cari \"%s\" (idle=%d, RAM bebas %u)", q->c_str(), (int)idle, (unsigned)esp_get_free_heap_size());
     if (idle && Resolve(*q, url, title)) {
         app.PlayAudioUrl(url);
     } else {
+        if (idle) app.SuspendWakeWord(false);
         app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal: layanan Piped tidak menjawab atau lagu tidak ditemukan", "sad"); });
     }
     delete q;

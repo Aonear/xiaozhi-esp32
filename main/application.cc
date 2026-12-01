@@ -1239,6 +1239,19 @@ bool Application::EndConversationAndWaitIdle(int max_ms) {
     return false;
 }
 
+void Application::SuspendWakeWord(bool suspend) {
+    Schedule([this, suspend]() {
+        if (GetDeviceState() != kDeviceStateIdle) return;
+        if (suspend) {
+            audio_service_.EnableWakeWordDetection(false);
+            audio_service_.ReleaseWakeWordResources();
+        } else {
+            audio_service_.EnableWakeWordDetection(true);
+        }
+    });
+    vTaskDelay(pdMS_TO_TICKS(600));
+}
+
 void Application::PlayAudioUrl(std::string url) {
     struct Ctx { Application* app; std::string url; };
     auto* c = new Ctx{this, std::move(url)};
