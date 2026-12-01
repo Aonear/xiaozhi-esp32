@@ -301,7 +301,7 @@ void ShotRequest(const uint8_t* p, uint16_t n) {
 // ---- Telegram: ambil pesan bot (getUpdates, satu per satu), teruskan ke CYD; maju hanya setelah CYD mengakui (op 6) ----
 
 // ---- FetchText: GET sederhana untuk alat AI (hasil dikembalikan ke LLM) ----
-struct FetchJob { const char* url; std::string* out; size_t cap; int timeout; bool ok; SemaphoreHandle_t done; };
+struct FetchJob { const char* url; std::string* out; size_t cap; int timeout; bool ok; SemaphoreHandle_t done; int status = -1; };
 void FetchTask(void* a) {
     FetchJob* j = (FetchJob*)a;
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
@@ -311,6 +311,7 @@ void FetchTask(void* a) {
         http->SetHeader("User-Agent", "CYD-Dash/1.0");
         if (http->Open("GET", j->url)) {
             auto st = http->GetStatusCode();
+            j->status = st ? (int)*st : -2;
             if (st && *st == 200) {
                 char buf[512];
                 while (j->out->size() < j->cap) {
@@ -326,7 +327,7 @@ void FetchTask(void* a) {
     xSemaphoreGive(j->done);
     vTaskDelete(nullptr);
 }
-struct StreamJob { const char* url; const std::function<bool(const char*, size_t)>* cb; int timeout; bool ok; SemaphoreHandle_t done; };
+struct StreamJob { const char* url; const std::function<bool(const char*, size_t)>* cb; int timeout; bool ok; SemaphoreHandle_t done; int status = -1; };
 void StreamTask(void* a) {
     StreamJob* j = (StreamJob*)a;
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
@@ -336,6 +337,7 @@ void StreamTask(void* a) {
         http->SetHeader("User-Agent", "CYD-Dash/1.0");
         if (http->Open("GET", j->url)) {
             auto st = http->GetStatusCode();
+            j->status = st ? (int)*st : -2;
             if (st && *st == 200) {
                 char buf[1024];
                 j->ok = true;
@@ -487,23 +489,25 @@ bool CydNet::PostJson(const char* url, const std::string& body, int timeout_ms) 
 }
 
 bool CydNet::FetchText(const char* url, std::string& out, size_t cap, int timeout_ms) {
-    if (esp_get_free_heap_size() < 45000) return false;
+    if (esp_get_free_heap_size() < 45000) { ESP_LOGW(TAG, "FetchText: RAM kurang (%u byte bebas)", (unsigned)esp_get_free_heap_size()); return false; }
     out.clear();
     FetchJob j{url, &out, cap, timeout_ms, false, xSemaphoreCreateBinary()};
     if (!j.done) return false;
     if (xTaskCreate(FetchTask, "cyd_fetch", 8192, &j, 3, nullptr) != pdPASS) { vSemaphoreDelete(j.done); return false; }
     xSemaphoreTake(j.done, portMAX_DELAY);
     vSemaphoreDelete(j.done);
+    if (!j.ok) ESP_LOGW(TAG, "FetchText gagal: status %d (%s)", j.status, url);
     return j.ok;
 }
 
 bool CydNet::FetchStream(const char* url, const std::function<bool(const char*, size_t)>& cb, int timeout_ms) {
-    if (esp_get_free_heap_size() < 45000) return false;
+    if (esp_get_free_heap_size() < 45000) { ESP_LOGW(TAG, "FetchStream: RAM kurang (%u byte bebas)", (unsigned)esp_get_free_heap_size()); return false; }
     StreamJob j{url, &cb, timeout_ms, false, xSemaphoreCreateBinary()};
     if (!j.done) return false;
     if (xTaskCreate(StreamTask, "cyd_stream", 8192, &j, 3, nullptr) != pdPASS) { vSemaphoreDelete(j.done); return false; }
     xSemaphoreTake(j.done, portMAX_DELAY);
     vSemaphoreDelete(j.done);
+    if (!j.ok) ESP_LOGW(TAG, "FetchStream gagal: status %d (%s)", j.status, url);
     return j.ok;
 }
 

@@ -7,8 +7,12 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <vector>
 #include <cctype>
+#include <atomic>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 namespace {
 const char* TAG = "CydYt";
@@ -56,40 +60,68 @@ std::vector<std::string> Instances() {
 }
 }  // namespace
 
-std::string CydYt::Play(const std::string& query) {
-    if (query.empty()) return "Judul lagu kosong";
-    Application& app = Application::GetInstance();
-    if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
+namespace {
+std::atomic<bool> g_busy{false};
+
+// Cari + ambil URL audio. Dipanggil saat perangkat idle (RAM lebih lega daripada di tengah percakapan).
+bool Resolve(const std::string& query, std::string& audio_url, std::string& title) {
     int64_t t0 = esp_timer_get_time();
-    auto left = [&]() { return 22000 - (int)((esp_timer_get_time() - t0) / 1000); };
+    auto left = [&]() { return 45000 - (int)((esp_timer_get_time() - t0) / 1000); };
     std::vector<std::string> inst = Instances();
-    std::string id = IdFromQuery(query), title;
-    for (size_t k = 0; k < inst.size() && left() > 4000; k++) {
+    std::string id = IdFromQuery(query);
+    for (size_t k = 0; k < inst.size() && left() > 5000; k++) {
         const std::string& base = inst[(g_start + k) % inst.size()];
         if (id.empty()) {
             std::string js;
             for (const char* filter : {"music_songs", "videos"}) {
                 std::string url = base + "/search?q=" + UrlEnc(query) + "&filter=" + filter;
                 js.clear();
-                if (!CydNet::FetchText(url.c_str(), js, 7000, left() < 7000 ? left() : 7000)) break;
+                if (!CydNet::FetchText(url.c_str(), js, 7000, left() < 8000 ? left() : 8000)) break;
                 if (YtScan::FirstWatch(js, id, title)) break;
+                ESP_LOGW(TAG, "hasil cari kosong (filter %s) di %s", filter, base.c_str());
             }
             if (id.empty()) { ESP_LOGW(TAG, "cari gagal di %s", base.c_str()); continue; }
         }
         YtScan::AudioScanner sc;
         std::string url = base + "/streams/" + id;
-        int to = left() < 14000 ? left() : 14000;
+        int to = left() < 15000 ? left() : 15000;
         CydNet::FetchStream(url.c_str(), [&](const char* p, size_t n) { return sc.Feed(p, n); }, to);
         if (sc.Found()) {
             g_start = (int)((g_start + k) % inst.size());
-            ESP_LOGI(TAG, "putar %s (%u byte URL) dari %s", id.c_str(), (unsigned)sc.Url().size(), base.c_str());
-            app.PlayAudioUrl(sc.Url());
-            return title.empty() ? "Memutar lagu yang diminta. Mulai beberapa detik setelah percakapan selesai." : "Memutar: " + title + ". Mulai beberapa detik setelah percakapan selesai.";
+            ESP_LOGI(TAG, "audio %s ketemu di %s (URL %u byte)", id.c_str(), base.c_str(), (unsigned)sc.Url().size());
+            audio_url = sc.Url();
+            return true;
         }
         ESP_LOGW(TAG, "stream audio tidak ketemu di %s", base.c_str());
-        if (IdFromQuery(query).empty()) { /* id hasil cari tetap dipakai di instance berikut */ }
     }
-    return "Gagal: layanan Piped tidak menjawab atau lagu tidak ditemukan. Coba lagi nanti.";
+    return false;
+}
+
+void YtTask(void* arg) {
+    std::string* q = static_cast<std::string*>(arg);
+    Application& app = Application::GetInstance();
+    if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
+    std::string url, title;
+    bool idle = app.EndConversationAndWaitIdle(25000);        // tunggu Boxmy selesai bicara; RAM lebih lega saat idle
+    ESP_LOGI(TAG, "mulai cari \"%s\" (idle=%d, RAM bebas %u)", q->c_str(), (int)idle, (unsigned)esp_get_free_heap_size());
+    if (idle && Resolve(*q, url, title)) {
+        app.PlayAudioUrl(url);
+    } else {
+        app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal: layanan Piped tidak menjawab atau lagu tidak ditemukan", "sad"); });
+    }
+    delete q;
+    g_busy = false;
+    vTaskDelete(nullptr);
+}
+}  // namespace
+
+std::string CydYt::Play(const std::string& query) {
+    if (query.empty()) return "Judul lagu kosong";
+    bool exp = false;
+    if (!g_busy.compare_exchange_strong(exp, true)) return "Masih mencari lagu sebelumnya";
+    auto* q = new std::string(query);
+    if (xTaskCreate(YtTask, "yt_resolve", 8192, q, 2, nullptr) != pdPASS) { delete q; g_busy = false; return "Gagal memulai pencarian (RAM kurang)"; }
+    return "Oke. Pencarian dimulai setelah kamu selesai bicara; lagu mulai sekitar 5 sampai 15 detik kemudian. Beri tahu user bahwa lagunya sedang dicari.";
 }
 
 void CydYt::Stop() { Application::GetInstance().StopAudioUrl(); }

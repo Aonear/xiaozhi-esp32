@@ -1225,24 +1225,28 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     }
 }
 
+bool Application::EndConversationAndWaitIdle(int max_ms) {
+    bool toggled = false;
+    for (int i = 0; i * 250 < max_ms; i++) {
+        DeviceState st = GetDeviceState();
+        if (st == kDeviceStateIdle) return true;
+        if (st == kDeviceStateListening && !toggled && i >= 8) {      // AI sudah selesai bicara dan menunggu: akhiri percakapan
+            toggled = true;
+            ToggleChatState();
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    return false;
+}
+
 void Application::PlayAudioUrl(std::string url) {
     struct Ctx { Application* app; std::string url; };
     auto* c = new Ctx{this, std::move(url)};
     BaseType_t ok = xTaskCreate([](void* a) {
         auto* c = static_cast<Ctx*>(a);
         Application* app = c->app;
-        bool toggled = false;
-        for (int i = 0; i < 100; i++) {                       // maks ~25 detik
-            DeviceState st = app->GetDeviceState();
-            if (st == kDeviceStateIdle) {
-                app->Schedule([app, u = std::move(c->url)]() mutable { app->StartNotification(std::move(u), {}); });
-                break;
-            }
-            if (st == kDeviceStateListening && !toggled && i >= 8) {      // AI sudah selesai bicara dan menunggu: akhiri percakapan
-                toggled = true;
-                app->ToggleChatState();
-            }
-            vTaskDelay(pdMS_TO_TICKS(250));
+        if (app->EndConversationAndWaitIdle(25000)) {
+            app->Schedule([app, u = std::move(c->url)]() mutable { app->StartNotification(std::move(u), {}); });
         }
         delete c;
         vTaskDelete(nullptr);

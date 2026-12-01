@@ -125,6 +125,8 @@ public:
      */
     void PlayAudioUrl(std::string url);
     void StopAudioUrl();
+    // Dari task lain: akhiri percakapan AI (setelah AI selesai bicara) lalu tunggu sampai idle. false kalau lewat max_ms.
+    bool EndConversationAndWaitIdle(int max_ms);
     bool IsAudioUrlPlaying() const { return notify_player_.IsBusy(); }
     
     /**
