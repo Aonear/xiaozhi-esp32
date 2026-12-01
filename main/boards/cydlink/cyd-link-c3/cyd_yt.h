@@ -9,6 +9,7 @@ namespace CydYt {
     // Blocking maks ~22 detik. Kembalikan teks untuk AI ("Memutar: ..." atau alasan gagal).
     std::string Play(const std::string& query);
     void Stop();
+    bool Busy();                                // sedang mencari lagu (percakapan AI otomatis jangan dimulai dulu)
 }
 
 #endif

@@ -17,8 +17,8 @@
 namespace {
 const char* TAG = "CydYt";
 const char* kDefaultInstances[] = {
-    "https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.ducks.party",
-    "https://pipedapi.adminforge.de", "https://pipedapi.leptons.xyz", "https://pipedapi.tokhmi.xyz",
+    "https://api.piped.private.coffee", "https://pipedapi.ducks.party", "https://pipedapi.adminforge.de",
+    "https://pipedapi.leptons.xyz", "https://pipedapi.tokhmi.xyz", "https://pipedapi.kavin.rocks",   // kavin.rocks menjawab 525 (asal mati) saat dites 2026-12-01
 };
 int g_start = 0;                                          // instance yang terakhir berhasil, dicoba lebih dulu
 
@@ -125,5 +125,7 @@ std::string CydYt::Play(const std::string& query) {
     if (xTaskCreate(YtTask, "yt_resolve", 8192, q, 2, nullptr) != pdPASS) { delete q; g_busy = false; return "Gagal memulai pencarian (RAM kurang)"; }
     return "Oke. Pencarian dimulai setelah kamu selesai bicara; lagu mulai sekitar 5 sampai 15 detik kemudian. Beri tahu user bahwa lagunya sedang dicari.";
 }
+
+bool CydYt::Busy() { return g_busy.load(); }
 
 void CydYt::Stop() { Application::GetInstance().StopAudioUrl(); }

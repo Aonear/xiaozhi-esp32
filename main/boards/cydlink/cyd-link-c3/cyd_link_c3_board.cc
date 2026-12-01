@@ -163,7 +163,7 @@ private:
                 static bool was_auto = false;
                 bool want = l.auto_listen.load();
                 auto dev = Application::GetInstance().GetDeviceState();
-                if (want && dev == kDeviceStateIdle) {
+                if (want && dev == kDeviceStateIdle && !CydYt::Busy()) {
                     if (!idle_auto_us) idle_auto_us = now;
                     if (now - idle_auto_us > 1200000LL && now - last_auto_start_us > 4000000LL) {
                         Application::GetInstance().ToggleChatState();   // mulai mendengarkan
