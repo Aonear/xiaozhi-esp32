@@ -10,6 +10,8 @@
 #include <esp_system.h>
 #include <vector>
 #include <cctype>
+#include <cJSON.h>
+#include <esp_netif.h>
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -63,6 +65,46 @@ std::vector<std::string> Instances() {
 namespace {
 std::atomic<bool> g_busy{false};
 
+// Alamat server musik (Termux di HP atau PC). Kunci setelan "ys" (mis. 192.168.1.20:8787); kosong = gateway WiFi (HP sebagai hotspot).
+std::string ServerBase() {
+    std::string ys = CydSetup::Get("ys", "");
+    if (!ys.empty()) {
+        if (ys.compare(0, 4, "http") != 0) ys = "http://" + ys;
+        if (ys.find(':', 7) == std::string::npos) ys += ":8787";
+        while (!ys.empty() && ys.back() == '/') ys.pop_back();
+        return ys;
+    }
+    esp_netif_t* nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    if (nif && esp_netif_get_ip_info(nif, &ip) == ESP_OK && ip.gw.addr) {
+        char b[24];
+        snprintf(b, sizeof b, IPSTR, IP2STR(&ip.gw));
+        return std::string("http://") + b + ":8787";
+    }
+    return "";
+}
+
+// Minta server mencari lagu; hasilnya alamat aliran audio WebM di server itu.
+bool ResolveViaServer(const std::string& query, std::string& audio_url, std::string& title) {
+    std::string base = ServerBase();
+    if (base.empty()) return false;
+    std::string js;
+    std::string url = base + "/find?q=" + UrlEnc(query);
+    ESP_LOGI(TAG, "tanya server %s", base.c_str());
+    if (!CydNet::FetchText(url.c_str(), js, 2000, 40000)) return false;
+    cJSON* root = cJSON_Parse(js.c_str());
+    if (!root) return false;
+    cJSON* id = cJSON_GetObjectItem(root, "id");
+    cJSON* ti = cJSON_GetObjectItem(root, "title");
+    bool ok = cJSON_IsString(id) && id->valuestring && id->valuestring[0];
+    if (ok) {
+        audio_url = base + "/a/" + id->valuestring;
+        if (cJSON_IsString(ti) && ti->valuestring) title = ti->valuestring;
+    }
+    cJSON_Delete(root);
+    return ok;
+}
+
 // Cari + ambil URL audio. Dipanggil saat perangkat idle (RAM lebih lega daripada di tengah percakapan).
 bool Resolve(const std::string& query, std::string& audio_url, std::string& title) {
     int64_t t0 = esp_timer_get_time();
@@ -103,13 +145,22 @@ void YtTask(void* arg) {
     if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
     std::string url, title;
     bool idle = app.EndConversationAndWaitIdle(25000);        // tunggu Boxmy selesai bicara; RAM lebih lega saat idle
-    if (idle) app.SuspendWakeWord(true);                       // model wake word memakan puluhan KB RAM: lepas dulu selama HTTPS
-    ESP_LOGI(TAG, "mulai cari \"%s\" (idle=%d, RAM bebas %u)", q->c_str(), (int)idle, (unsigned)esp_get_free_heap_size());
-    if (idle && Resolve(*q, url, title)) {
+    bool ok = false;
+    if (idle) {
+        ESP_LOGI(TAG, "mulai cari \"%s\" (RAM bebas %u)", q->c_str(), (unsigned)esp_get_free_heap_size());
+        ok = ResolveViaServer(*q, url, title);                 // 1) server sendiri (HTTP polos, hemat RAM)
+        if (!ok) {
+            ESP_LOGW(TAG, "server tidak menjawab, coba Piped publik");
+            app.SuspendWakeWord(true);                         // 2) Piped publik (HTTPS): model wake word memakan puluhan KB RAM
+            ok = Resolve(*q, url, title);
+            if (!ok) app.SuspendWakeWord(false);
+        }
+    }
+    if (ok) {
+        ESP_LOGI(TAG, "putar: %s", title.c_str());
         app.PlayAudioUrl(url);
     } else {
-        if (idle) app.SuspendWakeWord(false);
-        app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal: layanan Piped tidak menjawab atau lagu tidak ditemukan", "sad"); });
+        app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal: server musik dan Piped tidak menjawab", "sad"); });
     }
     delete q;
     g_busy = false;
