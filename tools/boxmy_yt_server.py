@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Server musik YouTube kecil untuk Boxmy (C3). Jalan di HP lewat Termux atau di PC.
-   C3 memanggil:  GET /find?q=judul+lagu  ->  {"id": "...", "title": "..."}
-                  GET /a/<id>             ->  aliran audio WebM/Opus (dibaca C3)
+   C3 memanggil:  GET /find?q=judul+lagu  ->  {"id": "...", "title": "..."}   (balas setelah audio benar-benar mengalir)
+                  GET /a/<id>             ->  aliran audio WebM/Opus
+   Audio diambil oleh yt-dlp sendiri (bukan diteruskan manual), supaya lolos pemeriksaan YouTube.
    Hanya pustaka standar Python + yt-dlp."""
-import json, os, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request
+import json, os, select, shutil, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOXMY_PORT", "8787"))
 YTDLP = os.environ.get("YTDLP", "yt-dlp")
-CACHE = {}                     # id -> {"url","title","headers","t"}
+FIRST_BYTES_TIMEOUT = 40          # detik menunggu data audio pertama
+STREAMS = {}                      # id -> {"proc", "first", "title", "t"}
 LOCK = threading.Lock()
 
 
@@ -16,38 +18,73 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-def run_ytdlp(target, with_node):
-    cmd = [YTDLP, "-j", "--no-playlist", "--no-warnings", "-f", "251/bestaudio[acodec=opus]/bestaudio", target]
-    if with_node:
-        cmd[1:1] = ["--js-runtimes", "node"]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+def base_cmd():
+    cmd = [YTDLP, "--no-warnings", "--no-playlist"]
+    if shutil.which("node"):
+        cmd += ["--js-runtimes", "node"]
+    return cmd
 
 
-def find(q):
+def search(q):
+    """Cari id + judul dengan cepat (tanpa ekstraksi format)."""
     q = q.strip()
-    if q.startswith("http") or (len(q) == 11 and " " not in q):
+    if "youtube.com/" in q or "youtu.be/" in q:
         target = q
+    elif len(q) == 11 and " " not in q:
+        target = "https://www.youtube.com/watch?v=" + q
     else:
         target = "ytsearch1:" + q
-    tries = [True, False] if shutil.which("node") else [False]
-    last = ""
-    for with_node in tries:
-        p = run_ytdlp(target, with_node)
-        if p.returncode == 0 and p.stdout.strip():
-            info = json.loads(p.stdout.strip().splitlines()[0])
-            url = info.get("url")
-            if not url and info.get("requested_formats"):
-                url = info["requested_formats"][0].get("url")
-            if url:
-                vid = info.get("id")
-                with LOCK:
-                    CACHE[vid] = {"url": url, "title": info.get("title", ""), "headers": info.get("http_headers") or {}, "t": time.time()}
-                    for k in [k for k, v in CACHE.items() if time.time() - v["t"] > 3 * 3600]:
-                        del CACHE[k]
-                return {"id": vid, "title": info.get("title", "")}
-        last = (p.stderr or "").strip().splitlines()[-1:] or ["yt-dlp gagal"]
-        last = last[0]
-    return {"error": last[:200]}
+    p = subprocess.run(base_cmd() + ["--flat-playlist", "-j", target], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0 or not p.stdout.strip():
+        err = (p.stderr or "").strip().splitlines()[-1:] or ["pencarian gagal"]
+        raise RuntimeError(err[0][:200])
+    info = json.loads(p.stdout.strip().splitlines()[0])
+    return info.get("id"), info.get("title", "")
+
+
+def spawn(vid):
+    cmd = base_cmd() + ["-q", "-f", "251/bestaudio[acodec=opus]/bestaudio", "--retries", "3", "-o", "-",
+                        "https://www.youtube.com/watch?v=" + vid]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def start_stream(vid, title):
+    """Jalankan yt-dlp dan tunggu data audio pertama; kembalikan True kalau mengalir."""
+    proc = spawn(vid)
+    fd = proc.stdout.fileno()
+    deadline = time.time() + FIRST_BYTES_TIMEOUT
+    first = b""
+    while time.time() < deadline and not first:
+        r, _, _ = select.select([fd], [], [], 1.0)
+        if r:
+            first = os.read(fd, 65536)
+            if not first:
+                break
+        elif proc.poll() is not None:
+            break
+    if not first:
+        err = b""
+        try:
+            proc.kill()
+            err = proc.stderr.read()
+        except Exception:
+            pass
+        last = (err.decode(errors="replace").strip().splitlines() or ["tidak ada data audio"])[-1]
+        raise RuntimeError(last[:200])
+    with LOCK:
+        for k in [k for k, v in STREAMS.items() if time.time() - v["t"] > 600]:
+            try:
+                STREAMS[k]["proc"].kill()
+            except Exception:
+                pass
+            del STREAMS[k]
+        old = STREAMS.pop(vid, None)
+        if old:
+            try:
+                old["proc"].kill()
+            except Exception:
+                pass
+        STREAMS[vid] = {"proc": proc, "first": first, "title": title, "t": time.time()}
 
 
 class H(BaseHTTPRequestHandler):
@@ -73,7 +110,9 @@ class H(BaseHTTPRequestHandler):
             if not q:
                 return self.send_json({"error": "q kosong"}, 400)
             try:
-                r = find(q)
+                vid, title = search(q)
+                start_stream(vid, title)
+                r = {"id": vid, "title": title}
             except Exception as e:
                 r = {"error": str(e)[:200]}
             log("find", q, "->", r)
@@ -81,28 +120,31 @@ class H(BaseHTTPRequestHandler):
         if u.path.startswith("/a/"):
             vid = u.path[3:]
             with LOCK:
-                item = CACHE.get(vid)
+                item = STREAMS.pop(vid, None)
             if not item:
-                return self.send_json({"error": "id tidak dikenal, panggil /find dulu"}, 404)
-            hdr = dict(item["headers"])
-            hdr["Range"] = "bytes=0-"
+                return self.send_json({"error": "id tidak dikenal atau sudah dipakai, panggil /find dulu"}, 404)
+            proc = item["proc"]
+            sent = 0
             try:
-                with urllib.request.urlopen(urllib.request.Request(item["url"], headers=hdr), timeout=30) as r:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "audio/webm")
-                    self.end_headers()
-                    sent = 0
-                    while True:
-                        chunk = r.read(8192)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        sent += len(chunk)
-                    log("selesai", vid, sent, "byte")
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/webm")
+                self.end_headers()
+                self.wfile.write(item["first"]); sent += len(item["first"])
+                while True:
+                    chunk = proc.stdout.read(16384)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk); sent += len(chunk)
+                log("selesai", vid, sent, "byte")
             except (BrokenPipeError, ConnectionResetError):
-                log("C3 menutup koneksi", vid)
+                log("C3 menutup koneksi", vid, sent, "byte")
             except Exception as e:
-                log("gagal proxy", vid, e)
+                log("gagal kirim", vid, e)
+            finally:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             return
         self.send_json({"error": "tidak ada"}, 404)
 
