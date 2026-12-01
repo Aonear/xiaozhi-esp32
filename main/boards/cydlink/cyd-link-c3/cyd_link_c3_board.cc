@@ -9,6 +9,7 @@
 #include "cyd_status_led.h"
 #include "cyd_setup.h"
 #include "cyd_net.h"
+#include "cyd_yt.h"
 
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -306,6 +307,23 @@ public:
                 cJSON_Delete(root);
                 bool ok = CydNet::PostJson(url.c_str(), body, 10000);
                 return ok ? ReturnValue(true) : ReturnValue(std::string("Gagal mengirim ke Telegram"));
+            });
+        mcp.AddTool("self.cyd.play_youtube",
+            "Play a song from YouTube through the dashboard speaker. query = song title and artist (e.g. 'Beanie Chezile') or a YouTube link. "
+            "Tell the user what you are about to play; playback starts a few seconds after this conversation turn ends. "
+            "May fail if the third-party service is down; then say so honestly.",
+            PropertyList({Property("query", kPropertyTypeString)}),
+            [](const PropertyList& p) -> ReturnValue {
+                std::string q = p["query"].value<std::string>();
+                if (q.size() > 120) q.resize(120);
+                return CydYt::Play(q);
+            });
+        mcp.AddTool("self.cyd.stop_music",
+            "Stop the YouTube music that is playing from the dashboard speaker.",
+            PropertyList(),
+            [](const PropertyList&) -> ReturnValue {
+                CydYt::Stop();
+                return true;
             });
         mcp.AddTool("self.cyd.media_control",
             "Control phone media playback from the dashboard. action: 'playpause', 'next' or 'previous'.",

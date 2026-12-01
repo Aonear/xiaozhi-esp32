@@ -1,0 +1,108 @@
+// Pemindai JSON streaming untuk respons Piped (tanpa ESP-IDF, bisa diuji di PC).
+// Respons /streams/<id> bisa ratusan KB, jadi tidak dimuat utuh: kita hanya mencari itag audio Opus (251 > 250 > 249).
+#pragma once
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+namespace YtScan {
+
+inline std::string Unescape(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\\' && i + 1 < s.size()) {
+            char c = s[++i];
+            if (c == 'u' && i + 4 < s.size()) { unsigned v = (unsigned)strtoul(s.substr(i + 1, 4).c_str(), nullptr, 16); o += v < 0x80 ? (char)v : '?'; i += 4; }
+            else if (c == 'n' || c == 't' || c == 'r') o += ' ';
+            else o += c;                                   // garis miring, kutip, backslash
+        } else o += s[i];
+    }
+    return o;
+}
+
+// Cari paling banyak satu "judul" pertama dari hasil search: url "/watch?v=ID" dan "title".
+inline bool FirstWatch(const std::string& js, std::string& id, std::string& title) {
+    size_t p = js.find("\"url\":\"/watch?v=");
+    if (p == std::string::npos) return false;
+    p += 16;
+    if (p + 11 > js.size()) return false;
+    id = js.substr(p, 11);
+    size_t t = js.find("\"title\":\"", p);
+    size_t nextItem = js.find("\"url\":\"/watch?v=", p);
+    title.clear();
+    if (t != std::string::npos && (nextItem == std::string::npos || t < nextItem)) {
+        t += 9;
+        std::string raw;
+        for (size_t i = t; i < js.size(); i++) {
+            if (js[i] == '\\' && i + 1 < js.size()) { raw += js[i]; raw += js[++i]; continue; }
+            if (js[i] == '"') break;
+            raw += js[i];
+        }
+        title = Unescape(raw);
+    }
+    return true;
+}
+
+class AudioScanner {
+public:
+    // Kembalikan false kalau pemindaian boleh dihentikan (itag 251 sudah ditemukan atau masuk videoStreams).
+    bool Feed(const char* p, size_t n) {
+        acc_.append(p, n);
+        for (;;) {
+            if (!in_) {
+                size_t pos = acc_.find("\"audioStreams\"");
+                if (pos == std::string::npos) { Trim(24); return true; }
+                acc_.erase(0, pos + 14);
+                in_ = true;
+            }
+            size_t vs = acc_.find("\"videoStreams\"");
+            if (!have_url_) {
+                size_t pos = acc_.find("\"url\":\"");
+                if (vs != std::string::npos && (pos == std::string::npos || vs < pos)) return false;
+                if (pos == std::string::npos) { Trim(24); return true; }
+                size_t i = pos + 7, end = std::string::npos;
+                for (; i < acc_.size(); i++) {
+                    if (acc_[i] == '\\') { i++; continue; }
+                    if (acc_[i] == '"') { end = i; break; }
+                }
+                if (end == std::string::npos) {
+                    if (acc_.size() - pos > kMaxUrl) { acc_.erase(0, pos + 7); }   // terlalu panjang: buang, cari berikutnya
+                    else acc_.erase(0, pos);
+                    return true;
+                }
+                url_ = Unescape(acc_.substr(pos + 7, end - pos - 7));
+                acc_.erase(0, end + 1);
+                have_url_ = true;
+                continue;
+            }
+            size_t ip = acc_.find("\"itag\":");
+            size_t nu = acc_.find("\"url\":\"");
+            if (ip == std::string::npos || (nu != std::string::npos && nu < ip)) {
+                if (nu != std::string::npos) { have_url_ = false; acc_.erase(0, nu); continue; }   // objek tanpa itag
+                if (vs != std::string::npos) return false;
+                Trim(16);
+                return true;
+            }
+            size_t d = ip + 7;
+            size_t e = d;
+            while (e < acc_.size() && acc_[e] >= '0' && acc_[e] <= '9') e++;
+            if (e >= acc_.size()) return true;               // angka belum lengkap
+            int itag = atoi(acc_.substr(d, e - d).c_str());
+            acc_.erase(0, e);
+            have_url_ = false;
+            int rank = itag == 251 ? 3 : itag == 250 ? 2 : itag == 249 ? 1 : 0;
+            if (rank > best_rank_) { best_rank_ = rank; best_ = url_; }
+            if (rank == 3) return false;
+        }
+    }
+    bool Found() const { return best_rank_ > 0; }
+    const std::string& Url() const { return best_; }
+private:
+    static constexpr size_t kMaxUrl = 4096;
+    void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
+    std::string acc_, url_, best_;
+    bool in_ = false, have_url_ = false;
+    int best_rank_ = 0;
+};
+
+}  // namespace YtScan

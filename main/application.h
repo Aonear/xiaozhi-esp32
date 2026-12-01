@@ -118,6 +118,14 @@ public:
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
+
+    /**
+     * Putar audio dari URL (WebM/Opus atau Ogg/Opus) lewat pemutar notifikasi. Kalau percakapan AI masih berjalan,
+     * percakapan diakhiri dulu (maks ~25 dtk menunggu). Aman dipanggil dari task mana pun.
+     */
+    void PlayAudioUrl(std::string url);
+    void StopAudioUrl();
+    bool IsAudioUrlPlaying() const { return notify_player_.IsBusy(); }
     
     /**
      * Reset protocol resources (thread-safe)

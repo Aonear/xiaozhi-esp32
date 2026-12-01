@@ -10,11 +10,12 @@
 #include "board.h"
 #include "http.h"
 #include "ogg_demuxer.h"
+#include "webm_demuxer.h"
 
 namespace {
-constexpr int kHttpTimeoutMs = 5000;
+constexpr int kHttpTimeoutMs = 10000;
 constexpr size_t kHttpReadBufferSize = 1024;
-constexpr uint32_t kNotifyTaskStackSize = 6144;
+constexpr uint32_t kNotifyTaskStackSize = 8192;
 constexpr UBaseType_t kNotifyTaskPriority = 2;
 const char* TAG = "NotifyPlayer";
 
@@ -184,16 +185,18 @@ void NotifyPlayer::WorkerTask() {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
     if (http) {
         http->SetTimeout(kHttpTimeoutMs);
-        http->SetHeader("Accept", "audio/ogg, application/ogg");
+        http->SetHeader("Accept", "audio/ogg, application/ogg, audio/webm, */*");
+        if (audio_url.find("videoplayback") != std::string::npos) http->SetHeader("Range", "bytes=0-");
         http->SetHeader("Accept-Encoding", "identity");
         auto opened = http->Open("GET", audio_url);
         if (opened) {
             auto status = http->GetStatusCode();
             if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
-                auto demuxer = std::make_unique<OggDemuxer>();
+                std::unique_ptr<OggDemuxer> ogg;
+                std::unique_ptr<WebmDemuxer> webm;     // dipilih dari byte pertama: "OggS" atau header EBML (WebM)
                 uint32_t media_position_ms = 0;
                 bool packet_error = false;
-                demuxer->OnPacket(
+                auto on_packet =
                     [this, playback_id, &media_position_ms, &packet_error](
                         const uint8_t* data, int sample_rate, int frame_duration_ms, size_t size) {
                         if (packet_error || IsCancelled(playback_id)) {
@@ -226,7 +229,7 @@ void NotifyPlayer::WorkerTask() {
                             stream_started_ = true;
                         }
                         media_position_ms += frame_duration_ms;
-                    });
+                    };
 
                 std::array<char, kHttpReadBufferSize> buffer;
                 while (!packet_error && !IsCancelled(playback_id)) {
@@ -237,7 +240,7 @@ void NotifyPlayer::WorkerTask() {
                         break;
                     }
                     if (*size == 0) {
-                        success = demuxer->Finish();
+                        success = webm ? webm->Finish() : (ogg ? ogg->Finish() : false);
                         if (!success) {
                             ESP_LOGE(
                                 TAG,
@@ -245,9 +248,22 @@ void NotifyPlayer::WorkerTask() {
                         }
                         break;
                     }
-                    demuxer->Process(reinterpret_cast<const uint8_t*>(buffer.data()), *size);
-                    if (demuxer->HasError()) {
-                        packet_error = true;
+                    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(buffer.data());
+                    if (!ogg && !webm) {
+                        if (*size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) {
+                            webm = std::make_unique<WebmDemuxer>();
+                            webm->OnPacket(on_packet);
+                        } else {
+                            ogg = std::make_unique<OggDemuxer>();
+                            ogg->OnPacket(on_packet);
+                        }
+                    }
+                    if (webm) {
+                        webm->Process(bytes, *size);
+                        if (webm->HasError()) packet_error = true;
+                    } else {
+                        ogg->Process(bytes, *size);
+                        if (ogg->HasError()) packet_error = true;
                     }
                 }
             } else if (!status) {
