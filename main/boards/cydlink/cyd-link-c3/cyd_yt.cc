@@ -176,9 +176,14 @@ bool DirectSearch(const std::string& query, std::string& id, std::string& title)
                        JsonEsc(query) + "\",\"params\":\"EgIQAQ%3D%3D\"}";
     YtScan::SearchScanner sc;
     int st = 0;
-    CydNet::HttpStream("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body,
-                       {{"Content-Type", "application/json"}, {"User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"}},
-                       [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+    for (int attempt = 0; attempt < 2; attempt++) {           // sambungan gagal (status -1, mis. DNS/timeout sesaat): ulangi sekali
+        CydNet::HttpStream("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body,
+                           {{"Content-Type", "application/json"}, {"User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"}},
+                           [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+        if (sc.Found() || st != -1) break;
+        ESP_LOGW(TAG, "cari langsung: sambungan gagal, ulangi");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
     if (!sc.Found()) { ESP_LOGW(TAG, "cari langsung: tidak ada hasil (status %d)", st); return false; }
     id = sc.Id();
     title = sc.Title();
@@ -198,9 +203,14 @@ bool DirectPlayer(const std::string& id, std::string& audio_url) {
         std::string body = std::string("{\"context\":{\"client\":") + c.client + "},\"videoId\":\"" + id + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
         YtScan::PlayerScanner sc;
         int st = 0;
-        CydNet::HttpStream("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body,
-                           {{"Content-Type", "application/json"}, {"User-Agent", c.ua}, {"X-YouTube-Client-Name", c.cn}, {"X-YouTube-Client-Version", c.cv}},
-                           [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+        for (int attempt = 0; attempt < 2; attempt++) {       // sambungan gagal (status -1): ulangi sekali
+            CydNet::HttpStream("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body,
+                               {{"Content-Type", "application/json"}, {"User-Agent", c.ua}, {"X-YouTube-Client-Name", c.cn}, {"X-YouTube-Client-Version", c.cv}},
+                               [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+            if (sc.Found() || st != -1) break;
+            ESP_LOGW(TAG, "klien %s: sambungan gagal, ulangi", c.name);
+            vTaskDelay(pdMS_TO_TICKS(1500));
+        }
         if (sc.Found()) {
             audio_url = sc.Url();
             ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte)", c.name, (unsigned)audio_url.size());

@@ -159,14 +159,20 @@ private:
 
             // (Dengar otomatis di halaman AI sudah dihapus: pemanggilan lewat wake word "Hi ESP" atau tombol bicara)
 
-            // 3) Pemulihan memori: kalau memori bebas turun jauh dan asisten sedang diam, restart C3
+            // 3) Pemulihan memori: kalau memori bebas turun jauh dan asisten benar-benar diam, restart C3.
+            //    Tidak aktif saat YouTube/pemutaran URL berjalan dan 45 detik sesudahnya (wake word dimuat ulang, memori sempat turun ~20 KB),
+            //    dan baru memicu kalau memori rendah terus-menerus lebih dari 10 detik.
             static uint32_t baseline = 0;
-            static int64_t idle_since_us = 0;
+            static int64_t idle_since_us = 0, last_media_us = 0, low_since_us = 0;
+            const bool media_active = CydYt::Busy() || CydNet::Busy() || Application::GetInstance().IsAudioUrlPlaying();
+            if (media_active) last_media_us = now;
             if (st == 0) { if (!idle_since_us) idle_since_us = now; } else idle_since_us = 0;
             if (baseline == 0 && st == 0 && now > 90000000LL) baseline = free_b;
-            if (baseline && st == 0 && idle_since_us && now - idle_since_us > 30000000LL &&
-                free_b < baseline * 60 / 100) {
-                ESP_LOGW(TAG, "Memori bebas turun (%u < %u), restart C3", (unsigned)free_b, (unsigned)baseline);
+            const bool low = baseline && st == 0 && free_b < baseline * 60 / 100;
+            if (low) { if (!low_since_us) low_since_us = now; } else low_since_us = 0;
+            if (low && idle_since_us && now - idle_since_us > 30000000LL && now - last_media_us > 45000000LL &&
+                now - low_since_us > 10000000LL) {
+                ESP_LOGW(TAG, "Memori bebas turun (%u < %u) saat benar-benar idle, restart C3", (unsigned)free_b, (unsigned)baseline);
                 esp_restart();
             }
         });
