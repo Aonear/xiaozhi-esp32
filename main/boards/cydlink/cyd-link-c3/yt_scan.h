@@ -105,4 +105,88 @@ private:
     int best_rank_ = 0;
 };
 
+// Hasil pencarian InnerTube: ambil videoRenderer pertama (id 11 karakter + judul).
+class SearchScanner {
+public:
+    bool Feed(const char* p, size_t n) {          // false = sudah dapat, boleh berhenti
+        acc_.append(p, n);
+        if (id_.empty()) {
+            static const char kV[] = "\"videoRenderer\":{\"videoId\":\"";
+            size_t pos = acc_.find(kV);
+            if (pos == std::string::npos) { Trim(32); return true; }
+            size_t s = pos + sizeof(kV) - 1;
+            if (acc_.size() < s + 11) { acc_.erase(0, pos); return true; }
+            id_ = acc_.substr(s, 11);
+            acc_.erase(0, s + 11);
+        }
+        static const char kT[] = "\"title\":{\"runs\":[{\"text\":\"";
+        size_t t = acc_.find(kT);
+        if (t == std::string::npos) { if (acc_.size() > 4000) return false; return true; }   // judul tidak ketemu: cukup id-nya
+        t += sizeof(kT) - 1;
+        std::string raw;
+        for (size_t i = t; i < acc_.size(); i++) {
+            if (acc_[i] == '\\' && i + 1 < acc_.size()) { raw += acc_[i]; raw += acc_[++i]; continue; }
+            if (acc_[i] == '"') { title_ = Unescape(raw); done_ = true; return false; }
+            raw += acc_[i];
+        }
+        return true;                                // judul belum lengkap
+    }
+    bool Found() const { return !id_.empty(); }
+    const std::string& Id() const { return id_; }
+    const std::string& Title() const { return title_; }
+private:
+    void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
+    std::string acc_, id_, title_;
+    bool done_ = false;
+};
+
+// Respons /player InnerTube: cari objek format dengan itag audio Opus (251 > 250 > 249) yang membawa "url".
+// Bentuk: {"itag":251,"url":"https://...",...}. Berhenti begitu 251 ketemu.
+class PlayerScanner {
+public:
+    bool Feed(const char* p, size_t n) {
+        acc_.append(p, n);
+        for (;;) {
+            size_t ip = acc_.find("\"itag\":");
+            if (ip == std::string::npos) { Trim(10); return true; }
+            size_t d = ip + 7, e = d;
+            while (e < acc_.size() && acc_[e] >= '0' && acc_[e] <= '9') e++;
+            if (e >= acc_.size()) { acc_.erase(0, ip); return true; }
+            int itag = atoi(acc_.substr(d, e - d).c_str());
+            int rank = itag == 251 ? 3 : itag == 250 ? 2 : itag == 249 ? 1 : 0;
+            if (!rank || rank <= best_rank_) { acc_.erase(0, e); continue; }
+            size_t u = acc_.find("\"url\":\"", e);
+            size_t nx = acc_.find("\"itag\":", e);
+            if (u != std::string::npos && (nx == std::string::npos || u < nx)) {
+                size_t i = u + 7, end = std::string::npos;
+                for (; i < acc_.size(); i++) {
+                    if (acc_[i] == '\\') { i++; continue; }
+                    if (acc_[i] == '"') { end = i; break; }
+                }
+                if (end == std::string::npos) {
+                    if (acc_.size() - u > kMaxUrl) acc_.erase(0, e);   // URL terlalu panjang: lewati
+                    else acc_.erase(0, ip);                              // tunggu sisanya
+                    return true;
+                }
+                best_ = Unescape(acc_.substr(u + 7, end - u - 7));
+                best_rank_ = rank;
+                acc_.erase(0, end + 1);
+                if (rank == 3) return false;
+                continue;
+            }
+            if (nx != std::string::npos) { acc_.erase(0, e); continue; }   // itag ini tanpa url (mis. bersandi)
+            if (acc_.size() - ip > kMaxUrl) { acc_.erase(0, e); continue; }
+            acc_.erase(0, ip);                                             // url belum datang
+            return true;
+        }
+    }
+    bool Found() const { return best_rank_ > 0; }
+    const std::string& Url() const { return best_; }
+private:
+    static constexpr size_t kMaxUrl = 4096;
+    void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
+    std::string acc_, best_;
+    int best_rank_ = 0;
+};
+
 }  // namespace YtScan

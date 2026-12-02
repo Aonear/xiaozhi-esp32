@@ -186,7 +186,14 @@ void NotifyPlayer::WorkerTask() {
     if (http) {
         http->SetTimeout(kHttpTimeoutMs);
         http->SetHeader("Accept", "audio/ogg, application/ogg, audio/webm, */*");
-        if (audio_url.find("videoplayback") != std::string::npos) http->SetHeader("Range", "bytes=0-");
+        if (audio_url.find("videoplayback") != std::string::npos) {
+            http->SetHeader("Range", "bytes=0-");
+            // URL googlevideo terikat ke klien yang memintanya (parameter c=IOS / c=ANDROID); samakan User-Agent
+            if (audio_url.find("c=ANDROID") != std::string::npos)
+                http->SetHeader("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip");
+            else if (audio_url.find("c=IOS") != std::string::npos)
+                http->SetHeader("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
+        }
         http->SetHeader("Accept-Encoding", "identity");
         auto opened = http->Open("GET", audio_url);
         if (opened) {

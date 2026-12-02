@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
+#include <vector>
 
 // Layanan jaringan untuk CYD lewat UART (paket NET_REQ 0x86 / NET_DATA 0x0A).
 // Satu permintaan aktif pada satu waktu; permintaan baru membatalkan yang lama.
@@ -17,6 +19,10 @@ namespace CydNet {
     // GET streaming: isi dikirim potongan demi potongan ke cb (false = berhenti lebih awal). Untuk respons besar (mis. Piped /streams).
     // true kalau status 200 dan semua potongan terbaca atau dihentikan cb.
     bool FetchStream(const char* url, const std::function<bool(const char*, size_t)>& cb, int timeout_ms);
+    // GET/POST umum dengan header sendiri, respons dialirkan ke cb (false = berhenti). post_body != nullptr -> POST. true kalau status 2xx.
+    // *status_out (opsional) diisi kode HTTP. Dipakai untuk bicara langsung ke API YouTube (InnerTube).
+    bool HttpStream(const char* url, const std::string* post_body, const std::vector<std::pair<std::string, std::string>>& headers,
+                    const std::function<bool(const char*, size_t)>& cb, int timeout_ms, int* status_out = nullptr);
     void OnRequest(const uint8_t* p, uint16_t n);  // dipanggil tugas UART (tidak boleh memblokir)
 }
 

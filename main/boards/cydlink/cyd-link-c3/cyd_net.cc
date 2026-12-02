@@ -353,6 +353,34 @@ void StreamTask(void* a) {
     xSemaphoreGive(j->done);
     vTaskDelete(nullptr);
 }
+struct HsJob { const char* url; const std::string* body; const std::vector<std::pair<std::string, std::string>>* hdr;
+               const std::function<bool(const char*, size_t)>* cb; int timeout; bool ok; SemaphoreHandle_t done; int status = -1; };
+void HsTask(void* a) {
+    HsJob* j = (HsJob*)a;
+    auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
+    if (http) {
+        http->SetTimeout(j->timeout);
+        http->SetHeader("Accept-Encoding", "identity");
+        for (auto& h : *j->hdr) http->SetHeader(h.first, h.second);
+        if (j->body) http->SetContent(std::string(*j->body));
+        if (http->Open(j->body ? "POST" : "GET", j->url)) {
+            auto st = http->GetStatusCode();
+            j->status = st ? (int)*st : -2;
+            if (st && *st >= 200 && *st < 300) {
+                char buf[1024];
+                j->ok = true;
+                for (;;) {
+                    auto r = http->Read(buf, sizeof buf);
+                    if (!r || *r <= 0) break;
+                    if (!(*j->cb)(buf, (size_t)*r)) break;
+                }
+            }
+            http->Close();
+        }
+    }
+    xSemaphoreGive(j->done);
+    vTaskDelete(nullptr);
+}
 struct PostJob { const char* url; const std::string* body; int timeout; bool ok; SemaphoreHandle_t done; };
 void PostTask(void* a) {
     PostJob* j = (PostJob*)a;
@@ -497,6 +525,20 @@ bool CydNet::FetchText(const char* url, std::string& out, size_t cap, int timeou
     xSemaphoreTake(j.done, portMAX_DELAY);
     vSemaphoreDelete(j.done);
     if (!j.ok) ESP_LOGW(TAG, "FetchText gagal: status %d (%s)", j.status, url);
+    return j.ok;
+}
+
+bool CydNet::HttpStream(const char* url, const std::string* post_body, const std::vector<std::pair<std::string, std::string>>& headers,
+                        const std::function<bool(const char*, size_t)>& cb, int timeout_ms, int* status_out) {
+    if (status_out) *status_out = -1;
+    if (esp_get_free_heap_size() < 45000) { ESP_LOGW(TAG, "HttpStream: RAM kurang (%u byte bebas)", (unsigned)esp_get_free_heap_size()); return false; }
+    HsJob j{url, post_body, &headers, &cb, timeout_ms, false, xSemaphoreCreateBinary()};
+    if (!j.done) return false;
+    if (xTaskCreate(HsTask, "cyd_hs", 8192, &j, 3, nullptr) != pdPASS) { vSemaphoreDelete(j.done); return false; }
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
+    if (status_out) *status_out = j.status;
+    if (!j.ok) ESP_LOGW(TAG, "HttpStream gagal: status %d (RAM bebas %u)", j.status, (unsigned)esp_get_free_heap_size());
     return j.ok;
 }
 

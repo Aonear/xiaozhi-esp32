@@ -158,6 +158,65 @@ bool ResolveViaServer(const std::string& query, std::string& audio_url, std::str
     return false;
 }
 
+// ---- Jalur langsung ke YouTube (InnerTube), tanpa server perantara ----
+// Dites di HP 2026-12-02: klien IOS dan ANDROID memberi alamat audio langsung (itag 251, WebM/Opus); ANDROID_VR minta login;
+// googlevideo menolak HTTP polos (403), jadi semua langkah HTTPS.
+std::string JsonEsc(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
+        else if (c < 0x20) o += ' ';
+        else o += (char)c;
+    }
+    return o;
+}
+
+bool DirectSearch(const std::string& query, std::string& id, std::string& title) {
+    std::string body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20250925.01.00\",\"hl\":\"en\"}},\"query\":\"" +
+                       JsonEsc(query) + "\",\"params\":\"EgIQAQ%3D%3D\"}";
+    YtScan::SearchScanner sc;
+    int st = 0;
+    CydNet::HttpStream("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", &body,
+                       {{"Content-Type", "application/json"}, {"User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"}},
+                       [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+    if (!sc.Found()) { ESP_LOGW(TAG, "cari langsung: tidak ada hasil (status %d)", st); return false; }
+    id = sc.Id();
+    title = sc.Title();
+    ESP_LOGI(TAG, "cari langsung: %s \"%s\"", id.c_str(), title.c_str());
+    return true;
+}
+
+bool DirectPlayer(const std::string& id, std::string& audio_url) {
+    struct Cl { const char* name; const char* client; const char* ua; const char* cn; const char* cv; };
+    static const Cl kCl[] = {
+        {"IOS", "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\"}",
+         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", "5", "20.10.4"},
+        {"ANDROID", "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\",\"osName\":\"Android\",\"osVersion\":\"14\",\"androidSdkVersion\":34,\"hl\":\"en\"}",
+         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip", "3", "20.10.38"},
+    };
+    for (const Cl& c : kCl) {
+        std::string body = std::string("{\"context\":{\"client\":") + c.client + "},\"videoId\":\"" + id + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
+        YtScan::PlayerScanner sc;
+        int st = 0;
+        CydNet::HttpStream("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body,
+                           {{"Content-Type", "application/json"}, {"User-Agent", c.ua}, {"X-YouTube-Client-Name", c.cn}, {"X-YouTube-Client-Version", c.cv}},
+                           [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+        if (sc.Found()) {
+            audio_url = sc.Url();
+            ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte)", c.name, (unsigned)audio_url.size());
+            return true;
+        }
+        ESP_LOGW(TAG, "klien %s: audio tidak ada (status %d)", c.name, st);
+    }
+    return false;
+}
+
+bool ResolveDirect(const std::string& query, std::string& audio_url, std::string& title) {
+    std::string id = IdFromQuery(query);
+    if (id.empty() && !DirectSearch(query, id, title)) return false;
+    return DirectPlayer(id, audio_url);
+}
+
 // Cari + ambil URL audio. Dipanggil saat perangkat idle (RAM lebih lega daripada di tengah percakapan).
 bool Resolve(const std::string& query, std::string& audio_url, std::string& title) {
     int64_t t0 = esp_timer_get_time();
@@ -201,19 +260,25 @@ void YtTask(void* arg) {
     bool ok = false;
     if (idle) {
         ESP_LOGI(TAG, "mulai cari \"%s\" (RAM bebas %u)", q->c_str(), (unsigned)esp_get_free_heap_size());
-        ok = ResolveViaServer(*q, url, title);                 // 1) server sendiri (HTTP polos, hemat RAM)
+        app.SuspendWakeWord(true);                             // 1) langsung ke YouTube (HTTPS): model wake word dilepas agar RAM cukup
+        vTaskDelay(pdMS_TO_TICKS(300));
+        ESP_LOGI(TAG, "RAM bebas setelah wake word dilepas: %u", (unsigned)esp_get_free_heap_size());
+        ok = ResolveDirect(*q, url, title);
+        if (!ok) {
+            ESP_LOGW(TAG, "jalur langsung gagal, coba server musik");
+            ok = ResolveViaServer(*q, url, title);             // 2) server sendiri (HTTP polos, hemat RAM)
+        }
         if (!ok) {
             ESP_LOGW(TAG, "server tidak menjawab, coba Piped publik");
-            app.SuspendWakeWord(true);                         // 2) Piped publik (HTTPS): model wake word memakan puluhan KB RAM
-            ok = Resolve(*q, url, title);
-            if (!ok) app.SuspendWakeWord(false);
+            ok = Resolve(*q, url, title);                      // 3) Piped publik
         }
+        if (!ok) app.SuspendWakeWord(false);
     }
     if (ok) {
         ESP_LOGI(TAG, "putar: %s", title.c_str());
         app.PlayAudioUrl(url);
     } else {
-        app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal: server musik dan Piped tidak menjawab", "sad"); });
+        app.Schedule([]() { Application::GetInstance().Alert("YouTube", "Gagal mengambil lagu (YouTube, server musik, Piped)", "sad"); });
     }
     delete q;
     g_busy = false;
