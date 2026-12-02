@@ -182,12 +182,59 @@ void NotifyPlayer::WorkerTask() {
     }
 
     bool success = false;
-    auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
-    if (http) {
+    // googlevideo (YouTube) menolak permintaan tanpa batas atau terlalu besar (403, dites 2026-12-02); permintaan ber-range 1 MB diterima.
+    // Jadi audio YouTube diambil per potongan 1 MB lewat parameter &range=awal-akhir, dengan demuxer yang sama untuk seluruh aliran.
+    const bool is_yt = audio_url.find("videoplayback") != std::string::npos;
+    const size_t kChunk = 1024 * 1024;
+    std::unique_ptr<OggDemuxer> ogg;
+    std::unique_ptr<WebmDemuxer> webm;     // dipilih dari byte pertama: "OggS" atau header EBML (WebM)
+    uint32_t media_position_ms = 0;
+    bool packet_error = false;
+    auto on_packet =
+        [this, playback_id, &media_position_ms, &packet_error](
+            const uint8_t* data, int sample_rate, int frame_duration_ms, size_t size) {
+            if (packet_error || IsCancelled(playback_id)) {
+                packet_error = true;
+                return;
+            }
+
+            auto packet = std::make_unique<AudioStreamPacket>();
+            packet->sample_rate = sample_rate;
+            packet->frame_duration = frame_duration_ms;
+            packet->playback_id = playback_id;
+            packet->media_position_ms = media_position_ms;
+            packet->payload.assign(data, data + size);
+
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (cancelled_ || !active_ || playback_id != playback_id_) {
+                    packet_error = true;
+                    return;
+                }
+                playback_drained_ = false;
+            }
+
+            if (!audio_service_.PushPacketToDecodeQueue(std::move(packet), true)) {
+                packet_error = true;
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stream_started_ = true;
+            }
+            media_position_ms += frame_duration_ms;
+        };
+
+    uint64_t pos = 0;
+    bool finished = false;
+    for (int part = 0; !finished && !packet_error && !IsCancelled(playback_id); part++) {
+        auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
+        if (!http) break;
         http->SetTimeout(kHttpTimeoutMs);
         http->SetHeader("Accept", "audio/ogg, application/ogg, audio/webm, */*");
-        if (audio_url.find("videoplayback") != std::string::npos) {
-            http->SetHeader("Range", "bytes=0-");
+        std::string url = audio_url;
+        if (is_yt) {
+            url += "&range=" + std::to_string(pos) + "-" + std::to_string(pos + kChunk - 1);
             // URL googlevideo terikat ke klien yang memintanya (parameter c=IOS / c=ANDROID); samakan User-Agent
             if (audio_url.find("c=ANDROID") != std::string::npos)
                 http->SetHeader("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip");
@@ -195,66 +242,23 @@ void NotifyPlayer::WorkerTask() {
                 http->SetHeader("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
         }
         http->SetHeader("Accept-Encoding", "identity");
-        auto opened = http->Open("GET", audio_url);
+        bool bad = false;
+        bool ended = false;          // server menutup aliran dengan bersih (read mengembalikan 0)
+        size_t got = 0;
+        auto opened = http->Open("GET", url);
         if (opened) {
             auto status = http->GetStatusCode();
             if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
-                std::unique_ptr<OggDemuxer> ogg;
-                std::unique_ptr<WebmDemuxer> webm;     // dipilih dari byte pertama: "OggS" atau header EBML (WebM)
-                uint32_t media_position_ms = 0;
-                bool packet_error = false;
-                auto on_packet =
-                    [this, playback_id, &media_position_ms, &packet_error](
-                        const uint8_t* data, int sample_rate, int frame_duration_ms, size_t size) {
-                        if (packet_error || IsCancelled(playback_id)) {
-                            packet_error = true;
-                            return;
-                        }
-
-                        auto packet = std::make_unique<AudioStreamPacket>();
-                        packet->sample_rate = sample_rate;
-                        packet->frame_duration = frame_duration_ms;
-                        packet->playback_id = playback_id;
-                        packet->media_position_ms = media_position_ms;
-                        packet->payload.assign(data, data + size);
-
-                        {
-                            std::lock_guard<std::mutex> lock(mutex_);
-                            if (cancelled_ || !active_ || playback_id != playback_id_) {
-                                packet_error = true;
-                                return;
-                            }
-                            playback_drained_ = false;
-                        }
-
-                        if (!audio_service_.PushPacketToDecodeQueue(std::move(packet), true)) {
-                            packet_error = true;
-                            return;
-                        }
-                        {
-                            std::lock_guard<std::mutex> lock(mutex_);
-                            stream_started_ = true;
-                        }
-                        media_position_ms += frame_duration_ms;
-                    };
-
                 std::array<char, kHttpReadBufferSize> buffer;
                 while (!packet_error && !IsCancelled(playback_id)) {
                     auto size = http->Read(buffer.data(), buffer.size());
                     if (!size) {
-                        ESP_LOGE(TAG, "Notification HTTP read failed: %s",
-                                 size.error().ToString().c_str());
+                        ESP_LOGE(TAG, "Notification HTTP read failed: %s", size.error().ToString().c_str());
+                        bad = true;
                         break;
                     }
-                    if (*size == 0) {
-                        success = webm ? webm->Finish() : (ogg ? ogg->Finish() : false);
-                        if (!success) {
-                            ESP_LOGE(
-                                TAG,
-                                "Notification Ogg stream ended before a complete audio stream");
-                        }
-                        break;
-                    }
+                    if (*size == 0) { ended = true; break; }
+                    got += *size;
                     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(buffer.data());
                     if (!ogg && !webm) {
                         if (*size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) {
@@ -274,17 +278,29 @@ void NotifyPlayer::WorkerTask() {
                     }
                 }
             } else if (!status) {
-                ESP_LOGE(TAG, "Notification HTTP status failed: %s",
-                         status.error().ToString().c_str());
+                ESP_LOGE(TAG, "Notification HTTP status failed: %s", status.error().ToString().c_str());
+                bad = true;
+            } else if (is_yt && part > 0 && *status >= 400) {
+                ended = true;          // potongan berikutnya di luar ukuran berkas: aliran sudah habis
             } else {
                 ESP_LOGE(TAG, "Notification HTTP request returned status %d", *status);
+                bad = true;
             }
         } else {
-            ESP_LOGE(TAG, "Failed to open notification HTTP request: %s",
-                     opened.error().ToString().c_str());
+            ESP_LOGE(TAG, "Failed to open notification HTTP request: %s", opened.error().ToString().c_str());
+            bad = true;
         }
         http->Close();
         http.reset();
+        if (bad || packet_error || IsCancelled(playback_id)) break;
+        pos += got;
+        if (!is_yt || got < kChunk) {   // bukan YouTube: satu permintaan utuh; YouTube: potongan terakhir lebih pendek dari 1 MB
+            if (ended || (is_yt && got < kChunk)) {
+                success = webm ? webm->Finish() : (ogg ? ogg->Finish() : false);
+                if (!success) ESP_LOGE(TAG, "Notification Ogg stream ended before a complete audio stream");
+            }
+            finished = true;
+        }
     }
 
     FinishedCallback callback;
