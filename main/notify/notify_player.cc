@@ -235,6 +235,7 @@ void NotifyPlayer::WorkerTask() {
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
     uint64_t pos = 0;
+    int retries = 0;
     bool finished = false;
     for (int part = 0; !finished && !packet_error && !IsCancelled(playback_id); part++) {
         auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
@@ -303,6 +304,15 @@ void NotifyPlayer::WorkerTask() {
         }
         http->Close();
         http.reset();
+        if (is_yt && bad && !packet_error && !IsCancelled(playback_id) && retries < 4 && (got > 0 || part == 0)) {
+            // putus karena RAM/jaringan: sambung lagi tepat di byte terakhir yang sudah diterima (aliran demuxer tetap utuh)
+            retries++;
+            pos += got;
+            ESP_LOGW(TAG, "Sambung ulang %d/4 di byte %llu: RAM bebas %u, blok terbesar %u", retries, (unsigned long long)pos,
+                     (unsigned)esp_get_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            vTaskDelay(pdMS_TO_TICKS(400));
+            continue;
+        }
         if (bad || packet_error || IsCancelled(playback_id)) break;
         pos += got;
         if (!is_yt || got < kChunk) {   // bukan YouTube: satu permintaan utuh; YouTube: potongan terakhir lebih pendek dari 1 MB
