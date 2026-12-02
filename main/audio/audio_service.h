@@ -145,6 +145,9 @@ public:
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
     // Siapkan decoder (dan resampler) lebih awal agar alokasinya tidak terjadi di tengah aliran TLS (fragmentasi RAM C3).
     void PrepareDecoder(int sample_rate, int frame_duration_ms) { SetDecodeSampleRate(sample_rate, frame_duration_ms); }
+    // Encoder Opus (mikrofon) memakai puluhan KB; tidak dipakai saat memutar lagu, jadi dilepas dulu supaya TLS/dekoder punya RAM.
+    void ReleaseEncoder();
+    void RestoreEncoder();
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
@@ -159,6 +162,7 @@ private:
     void* opus_encoder_ = nullptr;
     void* opus_decoder_ = nullptr;
     std::mutex decoder_mutex_;
+    std::mutex encoder_mutex_;
     std::mutex input_resampler_mutex_;
     esp_ae_rate_cvt_handle_t input_resampler_ = nullptr;
     esp_ae_rate_cvt_handle_t output_resampler_ = nullptr;

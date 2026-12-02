@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include <esp_system.h>
 #include <esp_log.h>
 #include <cstring>
 
@@ -474,6 +475,7 @@ void AudioService::OpusCodecTask() {
             packet->sample_rate = 16000;
             packet->timestamp = task.timestamp;
 
+            std::unique_lock<std::mutex> enc_lock(encoder_mutex_);
             if (opus_encoder_ != nullptr && task.pcm.size() == encoder_frame_size_) {
                 packet->payload.resize(encoder_outbuf_size_);
                 esp_audio_enc_in_frame_t in = {
@@ -564,6 +566,29 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
             ESP_LOGE(TAG, "Failed to create output resampler, error code: %d", resampler_ret);
         }
     }
+}
+
+void AudioService::ReleaseEncoder() {
+    std::lock_guard<std::mutex> lock(encoder_mutex_);
+    if (opus_encoder_ != nullptr) {
+        esp_opus_enc_close(opus_encoder_);
+        opus_encoder_ = nullptr;
+        ESP_LOGI(TAG, "Encoder Opus dilepas, RAM bebas %u", (unsigned)esp_get_free_heap_size());
+    }
+}
+
+void AudioService::RestoreEncoder() {
+    std::lock_guard<std::mutex> lock(encoder_mutex_);
+    if (opus_encoder_ != nullptr) return;
+    esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
+    auto ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
+    if (opus_encoder_ == nullptr) {
+        ESP_LOGE(TAG, "Encoder Opus gagal dipulihkan (%d), RAM bebas %u", ret, (unsigned)esp_get_free_heap_size());
+        return;
+    }
+    esp_opus_enc_get_frame_size(opus_encoder_, &encoder_frame_size_, &encoder_outbuf_size_);
+    encoder_frame_size_ = encoder_frame_size_ / sizeof(int16_t);
+    ESP_LOGI(TAG, "Encoder Opus dipulihkan, RAM bebas %u", (unsigned)esp_get_free_heap_size());
 }
 
 void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm) {

@@ -231,6 +231,7 @@ void NotifyPlayer::WorkerTask() {
     if (is_yt) {
         // Decoder 16 kHz / 20 ms disiapkan SEBELUM koneksi TLS: kalau dibuat setelah paket pertama, alokasinya menghabiskan blok 16 KB
         // yang dibutuhkan TLS untuk record berikutnya (alloc gagal, aliran putus, dites 2026-12-02).
+        audio_service_.ReleaseEncoder();          // mikrofon tidak dipakai saat lagu; bebaskan puluhan KB untuk TLS
         audio_service_.PrepareDecoder(16000, 20);
         ESP_LOGI(TAG, "RAM sebelum TLS: bebas %u, blok terbesar %u", (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
@@ -335,6 +336,8 @@ void NotifyPlayer::WorkerTask() {
             finished = true;
         }
     }
+
+    if (is_yt) audio_service_.RestoreEncoder();
 
     FinishedCallback callback;
     uint32_t completed_playback_id = 0;
