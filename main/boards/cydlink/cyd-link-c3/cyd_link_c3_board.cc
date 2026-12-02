@@ -90,7 +90,7 @@ private:
     static uint8_t ComputeState() {
         auto& link = CydLink::GetInstance();
         auto s = Application::GetInstance().GetDeviceState();
-        if (s == kDeviceStateSpeaking) {
+        if (s == kDeviceStateSpeaking || s == kDeviceStateNotifying) {   // memutar lagu juga tampil sebagai "berbicara"
             link.thinking = false;
             return 3;
         }
