@@ -1,5 +1,6 @@
 #include "notify_player.h"
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <esp_system.h>
 
 #include <algorithm>
@@ -271,6 +272,17 @@ void NotifyPlayer::WorkerTask() {
                     }
                     if (*size == 0) { ended = true; break; }
                     got += *size;
+                    if (is_yt) {                                  // diagnosa RAM: catat tiap ~1 detik selama pemutaran
+                        static int64_t last_log_us = 0;
+                        int64_t nowu = esp_timer_get_time();
+                        if (nowu - last_log_us > 1000000) {
+                            last_log_us = nowu;
+                            ESP_LOGI(TAG, "RAM main: unduh %u KB, bebas %u, blok terbesar %u, terkecil-pernah %u, tugas %u",
+                                     (unsigned)((pos + got) / 1024), (unsigned)esp_get_free_heap_size(),
+                                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                                     (unsigned)esp_get_minimum_free_heap_size(), (unsigned)uxTaskGetNumberOfTasks());
+                        }
+                    }
                     const uint8_t* bytes = reinterpret_cast<const uint8_t*>(buffer.data());
                     if (!ogg && !webm) {
                         if (*size >= 4 && bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3) {
