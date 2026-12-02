@@ -1,4 +1,6 @@
 #include "application.h"
+#include <esp_heap_caps.h>
+#include <esp_system.h>
 #include "assets.h"
 #include "assets/lang_config.h"
 #include "audio_codec.h"
@@ -1200,11 +1202,14 @@ void Application::StartNotification(std::string audio_url, std::vector<NotifySub
     }
 
     audio_service_.ResetDecoder();
+    const bool yt_url = audio_url.find("videoplayback") != std::string::npos;
+    ESP_LOGI(TAG, "RAM saat mulai notifikasi: bebas %u, blok terbesar %u", (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     uint32_t playback_id = ++notification_playback_id_;
     if (playback_id == 0) {
         playback_id = ++notification_playback_id_;
     }
-    audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);
+    if (!yt_url) audio_service_.PlaySound(Lang::Sounds::OGG_POPUP);   // YouTube: lewati bunyi popup (membuka ulang decoder, memecah RAM)
 
     bool started = notify_player_.Start(
         std::move(audio_url), std::move(subtitles), playback_id,
