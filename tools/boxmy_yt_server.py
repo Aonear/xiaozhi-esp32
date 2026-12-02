@@ -4,7 +4,7 @@
                   GET /a/<id>             ->  aliran audio WebM/Opus
    Audio diambil oleh yt-dlp sendiri (bukan diteruskan manual), supaya lolos pemeriksaan YouTube.
    Hanya pustaka standar Python + yt-dlp."""
-import json, os, select, shutil, subprocess, sys, threading, time, urllib.parse
+import json, os, select, shutil, socket, subprocess, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOXMY_PORT", "8787"))
@@ -87,6 +87,30 @@ def start_stream(vid, title):
         STREAMS[vid] = {"proc": proc, "first": first, "title": title, "t": time.time()}
 
 
+def beacon():
+    """Siarkan 'BOXMY1 <port>' ke UDP 8788 tiap 2 detik agar C3 menemukan server di WiFi mana pun."""
+    msg = ("BOXMY1 %d" % PORT).encode()
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    while True:
+        targets = {"255.255.255.255"}
+        try:                                  # alamat HP di WiFi ini -> siaran subnet x.y.z.255
+            t = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            t.connect(("10.255.255.255", 1))
+            ip = t.getsockname()[0]
+            t.close()
+            if ip and not ip.startswith("127."):
+                targets.add(".".join(ip.split(".")[:3] + ["255"]))
+        except Exception:
+            pass
+        for a in targets:
+            try:
+                s.sendto(msg, (a, 8788))
+            except Exception:
+                pass
+        time.sleep(2)
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -151,4 +175,5 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     log("Boxmy YT server di port", PORT, "| yt-dlp:", shutil.which(YTDLP) or "TIDAK DITEMUKAN", "| node:", shutil.which("node") or "-")
+    threading.Thread(target=beacon, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()

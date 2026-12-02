@@ -10,9 +10,12 @@
 #include <esp_system.h>
 #include <vector>
 #include <cctype>
+#include <cstring>
+#include <cstdlib>
 #include <cJSON.h>
 #include <esp_netif.h>
 #include <atomic>
+#include <lwip/sockets.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -65,15 +68,47 @@ std::vector<std::string> Instances() {
 namespace {
 std::atomic<bool> g_busy{false};
 
-// Alamat server musik (Termux di HP atau PC). Kunci setelan "ys" (mis. 192.168.1.20:8787); kosong = gateway WiFi (HP sebagai hotspot).
-std::string ServerBase() {
-    std::string ys = CydSetup::Get("ys", "");
-    if (!ys.empty()) {
-        if (ys.compare(0, 4, "http") != 0) ys = "http://" + ys;
-        if (ys.find(':', 7) == std::string::npos) ys += ":8787";
-        while (!ys.empty() && ys.back() == '/') ys.pop_back();
-        return ys;
+std::string NormBase(std::string ys) {
+    if (ys.compare(0, 4, "http") != 0) ys = "http://" + ys;
+    if (ys.find(':', 7) == std::string::npos) ys += ":8787";
+    while (!ys.empty() && ys.back() == '/') ys.pop_back();
+    return ys;
+}
+
+// Dengarkan siaran UDP dari server ("BOXMY1 <port>" di port 8788); alamat pengirim = alamat server.
+std::string g_found;                                      // alamat server yang terakhir ditemukan
+std::string Discover(int wait_ms) {
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+    if (s < 0) return "";
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a = {};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(8788);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(s, (sockaddr*)&a, sizeof a) != 0) { close(s); return ""; }
+    timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    char buf[48];
+    sockaddr_in from = {};
+    socklen_t fl = sizeof from;
+    std::string out;
+    int n = recvfrom(s, buf, sizeof buf - 1, 0, (sockaddr*)&from, &fl);
+    if (n > 7) {
+        buf[n] = 0;
+        int port = 0;
+        if (strncmp(buf, "BOXMY1 ", 7) == 0) port = atoi(buf + 7);
+        if (port > 0) {
+            char ip[20];
+            inet_ntoa_r(from.sin_addr, ip, sizeof ip);
+            out = std::string("http://") + ip + ":" + std::to_string(port);
+        }
     }
+    close(s);
+    return out;
+}
+
+std::string Gateway() {
     esp_netif_t* nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t ip;
     if (nif && esp_netif_get_ip_info(nif, &ip) == ESP_OK && ip.gw.addr) {
@@ -84,10 +119,8 @@ std::string ServerBase() {
     return "";
 }
 
-// Minta server mencari lagu; hasilnya alamat aliran audio WebM di server itu.
-bool ResolveViaServer(const std::string& query, std::string& audio_url, std::string& title) {
-    std::string base = ServerBase();
-    if (base.empty()) return false;
+// Tanya server satu alamat; hasilnya alamat aliran audio WebM di server itu.
+bool AskServer(const std::string& base, const std::string& query, std::string& audio_url, std::string& title) {
     std::string js;
     std::string url = base + "/find?q=" + UrlEnc(query);
     ESP_LOGI(TAG, "tanya server %s", base.c_str());
@@ -103,6 +136,26 @@ bool ResolveViaServer(const std::string& query, std::string& audio_url, std::str
     }
     cJSON_Delete(root);
     return ok;
+}
+
+// Urutan: alamat manual (kunci "ys") > siaran server di WiFi ini > alamat terakhir yang berhasil > gateway (hotspot HP).
+bool ResolveViaServer(const std::string& query, std::string& audio_url, std::string& title) {
+    std::vector<std::string> cand;
+    auto add = [&](const std::string& b) {
+        if (b.empty()) return;
+        for (auto& c : cand) if (c == b) return;
+        cand.push_back(b);
+    };
+    std::string ys = CydSetup::Get("ys", "");
+    if (!ys.empty()) add(NormBase(ys));
+    std::string d = Discover(3500);
+    if (!d.empty()) { ESP_LOGI(TAG, "server ditemukan lewat siaran: %s", d.c_str()); add(d); }
+    add(g_found);
+    add(Gateway());
+    for (auto& b : cand) {
+        if (AskServer(b, query, audio_url, title)) { g_found = b; return true; }
+    }
+    return false;
 }
 
 // Cari + ambil URL audio. Dipanggil saat perangkat idle (RAM lebih lega daripada di tengah percakapan).
