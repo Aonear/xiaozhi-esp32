@@ -143,6 +143,8 @@ public:
     void SetCallbacks(AudioServiceCallbacks& callbacks);
 
     bool PushPacketToDecodeQueue(std::unique_ptr<AudioStreamPacket> packet, bool wait = false);
+    // Siapkan decoder (dan resampler) lebih awal agar alokasinya tidak terjadi di tengah aliran TLS (fragmentasi RAM C3).
+    void PrepareDecoder(int sample_rate, int frame_duration_ms) { SetDecodeSampleRate(sample_rate, frame_duration_ms); }
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);

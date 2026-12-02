@@ -1,4 +1,6 @@
 #include "notify_player.h"
+#include <esp_heap_caps.h>
+#include <esp_system.h>
 
 #include <algorithm>
 #include <array>
@@ -225,6 +227,13 @@ void NotifyPlayer::WorkerTask() {
             media_position_ms += frame_duration_ms;
         };
 
+    if (is_yt) {
+        // Decoder 16 kHz / 20 ms disiapkan SEBELUM koneksi TLS: kalau dibuat setelah paket pertama, alokasinya menghabiskan blok 16 KB
+        // yang dibutuhkan TLS untuk record berikutnya (alloc gagal, aliran putus, dites 2026-12-02).
+        audio_service_.PrepareDecoder(16000, 20);
+        ESP_LOGI(TAG, "RAM sebelum TLS: bebas %u, blok terbesar %u", (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
     uint64_t pos = 0;
     bool finished = false;
     for (int part = 0; !finished && !packet_error && !IsCancelled(playback_id); part++) {
@@ -246,6 +255,8 @@ void NotifyPlayer::WorkerTask() {
         bool ended = false;          // server menutup aliran dengan bersih (read mengembalikan 0)
         size_t got = 0;
         auto opened = http->Open("GET", url);
+        if (is_yt) ESP_LOGI(TAG, "potongan %d dibuka: RAM bebas %u, blok terbesar %u", part, (unsigned)esp_get_free_heap_size(),
+                            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (opened) {
             auto status = http->GetStatusCode();
             if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {

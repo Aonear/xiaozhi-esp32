@@ -2,6 +2,8 @@
 #include "assets.h"
 
 #include <esp_log.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
 
 #define TAG "Protocol"
 
@@ -100,8 +102,24 @@ void Protocol::SendStopListening() {
 }
 
 void Protocol::SendMcpMessage(const std::string& payload) {
-    std::string message =
-        "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";
+    // Bangun dengan kapasitas pas: operator+ berantai membuat string tumbuh 2x (8 KB -> 16 KB), dan di C3 blok utuh 16 KB sering tidak ada
+    // (abort bad_alloc, bootloop 2026-12-02). Kalau blok terbesar tidak cukup, pesan dilewati daripada membuat perangkat crash.
+    static const char kHead[] = "{\"session_id\":\"";
+    static const char kMid[] = "\",\"type\":\"mcp\",\"payload\":";
+    size_t need = sizeof(kHead) + session_id_.size() + sizeof(kMid) + payload.size() + 4;
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (largest < need + 256) {
+        ESP_LOGE("Protocol", "MCP %u byte dilewati: blok memori terbesar hanya %u byte (bebas total %u)", (unsigned)payload.size(),
+                 (unsigned)largest, (unsigned)esp_get_free_heap_size());
+        return;
+    }
+    std::string message;
+    message.reserve(need);
+    message += kHead;
+    message += session_id_;
+    message += kMid;
+    message += payload;
+    message += "}";
     SendText(message);
 }
 

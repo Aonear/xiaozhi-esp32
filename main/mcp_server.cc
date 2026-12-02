@@ -478,7 +478,9 @@ void McpServer::SendResponse(const std::string& payload, const ResponseSender& r
 
 void McpServer::ReplyResult(int id, const std::string& result,
                             const ResponseSender& response_sender) {
-    std::string payload = "{\"jsonrpc\":\"2.0\",\"id\":";
+    std::string payload;
+    payload.reserve(result.size() + 48);                 // kapasitas pas, hindari penggandaan (blok 16 KB sulit didapat di C3)
+    payload = "{\"jsonrpc\":\"2.0\",\"id\":";
     payload += std::to_string(id) + ",\"result\":";
     payload += result;
     payload += "}";
@@ -516,7 +518,9 @@ void McpServer::ReplyError(int id, const std::string& message,
 void McpServer::GetToolsList(int id, const std::string& cursor, bool list_user_only_tools,
                              const ResponseSender& response_sender) {
     const int max_payload_size = 8000;
-    std::string json = "{\"tools\":[";
+    std::string json;
+    json.reserve(max_payload_size + 100);                // kapasitas tetap, tanpa penggandaan
+    json = "{\"tools\":[";
 
     bool found_cursor = cursor.empty();
     auto it = tools_.begin();
