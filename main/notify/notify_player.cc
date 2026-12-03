@@ -185,6 +185,12 @@ void NotifyPlayer::WorkerTask() {
     }
 
     bool success = false;
+    std::string alt_url;                   // alamat cadangan (klien YouTube lain), dipisah dengan \x01; dipakai bila yang pertama ditolak (403)
+    {
+        size_t sep = audio_url.find('\x01');
+        if (sep != std::string::npos) { alt_url = audio_url.substr(sep + 1); audio_url.resize(sep); }
+    }
+    int last_status = 0;
     // googlevideo (YouTube) menolak permintaan tanpa batas atau terlalu besar (403, dites 2026-12-02); permintaan ber-range 1 MB diterima.
     // Jadi audio YouTube diambil per potongan 1 MB lewat parameter &range=awal-akhir, dengan demuxer yang sama untuk seluruh aliran.
     const bool is_yt = audio_url.find("videoplayback") != std::string::npos;
@@ -254,6 +260,7 @@ void NotifyPlayer::WorkerTask() {
                 http->SetHeader("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
         }
         http->SetHeader("Accept-Encoding", "identity");
+        last_status = 0;
         bool bad = false;
         bool ended = false;          // server menutup aliran dengan bersih (read mengembalikan 0)
         size_t got = 0;
@@ -305,10 +312,11 @@ void NotifyPlayer::WorkerTask() {
             } else if (!status) {
                 ESP_LOGE(TAG, "Notification HTTP status failed: %s", status.error().ToString().c_str());
                 bad = true;
-            } else if (is_yt && part > 0 && *status >= 400) {
+            } else if (is_yt && pos > 0 && *status >= 400) {
                 ended = true;          // potongan berikutnya di luar ukuran berkas: aliran sudah habis
             } else {
                 ESP_LOGE(TAG, "Notification HTTP request returned status %d", *status);
+                last_status = *status;
                 bad = true;
             }
         } else {
@@ -317,7 +325,12 @@ void NotifyPlayer::WorkerTask() {
         }
         http->Close();
         http.reset();
-        if (is_yt && bad && !packet_error && !IsCancelled(playback_id) && retries < 4 && (got > 0 || part == 0)) {
+        if (is_yt && bad && !packet_error && !IsCancelled(playback_id) && retries < 4 && (got > 0 || part == 0 || last_status == 403)) {
+            if (last_status == 403 && !alt_url.empty()) {
+                ESP_LOGW(TAG, "403 dari YouTube: pakai alamat klien cadangan");
+                audio_url = alt_url;
+                alt_url.clear();
+            }
             // putus karena RAM/jaringan: sambung lagi tepat di byte terakhir yang sudah diterima (aliran demuxer tetap utuh)
             retries++;
             pos += got;

@@ -129,9 +129,11 @@ private:
             auto& st = CydPet::St();
             st.joy = p[1]; st.energy = p[2]; st.bat = p[3];
             if (p[0] == 0) return;                                        // 0 = hanya status
+            ESP_LOGI(TAG, "Boxmy: kejadian %u dari CYD (keadaan C3 %d)", (unsigned)p[0], (int)Application::GetInstance().GetDeviceState());
             bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle && !CydYt::Busy() && !CydNet::Busy() &&
                         !CydSetup::Active();
             std::string t = CydPet::Compose(p[0], idle);
+            if (t.empty()) ESP_LOGI(TAG, "Boxmy: kejadian %u dilewati (idle=%d, jeda/boot)", (unsigned)p[0], (int)idle);
             if (!t.empty()) {
                 ESP_LOGI(TAG, "Kejadian Boxmy %u -> AI", (unsigned)p[0]);
                 Application::GetInstance().EventInvoke(t);
@@ -188,11 +190,13 @@ private:
             if (media_active) last_media_us = now;
             if (st == 0) { if (!idle_since_us) idle_since_us = now; } else idle_since_us = 0;
             if (baseline == 0 && st == 0 && now > 90000000LL) baseline = free_b;
-            const bool low = baseline && st == 0 && free_b < baseline * 60 / 100;
+            const uint32_t largest_b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            // TLS butuh blok utuh ~17 KB: kalau saat idle blok terbesar < 20 KB (terpecah), koneksi aman dan MQTT akan gagal -> restart
+            const bool low = (baseline && st == 0 && free_b < baseline * 60 / 100) || (st == 0 && now > 120000000LL && largest_b < 20000);
             if (low) { if (!low_since_us) low_since_us = now; } else low_since_us = 0;
             if (low && idle_since_us && now - idle_since_us > 30000000LL && now - last_media_us > 45000000LL &&
                 now - low_since_us > 10000000LL) {
-                ESP_LOGW(TAG, "Memori bebas turun (%u < %u) saat benar-benar idle, restart C3", (unsigned)free_b, (unsigned)baseline);
+                ESP_LOGW(TAG, "Memori bebas turun (%u < %u, blok terbesar %u) saat benar-benar idle, restart C3", (unsigned)free_b, (unsigned)baseline, (unsigned)largest_b);
                 esp_restart();
             }
         });

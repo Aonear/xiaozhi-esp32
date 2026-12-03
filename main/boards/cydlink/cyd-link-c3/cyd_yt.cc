@@ -192,6 +192,7 @@ bool DirectSearch(const std::string& query, std::string& id, std::string& title)
 }
 
 bool DirectPlayer(const std::string& id, std::string& audio_url) {
+    audio_url.clear();
     struct Cl { const char* name; const char* client; const char* ua; const char* cn; const char* cv; };
     static const Cl kCl[] = {
         {"IOS", "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\"}",
@@ -212,13 +213,14 @@ bool DirectPlayer(const std::string& id, std::string& audio_url) {
             vTaskDelay(pdMS_TO_TICKS(1500));
         }
         if (sc.Found()) {
-            audio_url = sc.Url();
-            ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte)", c.name, (unsigned)audio_url.size());
-            return true;
+            ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte)", c.name, (unsigned)sc.Url().size());
+            if (audio_url.empty()) audio_url = sc.Url();
+            else { audio_url += '\x01'; audio_url += sc.Url(); return true; }      // alamat kedua = cadangan bila yang pertama kena 403
+            continue;
         }
         ESP_LOGW(TAG, "klien %s: audio tidak ada (status %d)", c.name, st);
     }
-    return false;
+    return !audio_url.empty();
 }
 
 bool ResolveDirect(const std::string& query, std::string& audio_url, std::string& title) {
