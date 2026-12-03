@@ -350,7 +350,14 @@ void NotifyPlayer::WorkerTask() {
         }
     }
 
-    if (is_yt) audio_service_.RestoreEncoder();
+    if (is_yt) {
+        audio_service_.RestoreEncoder();
+        if (!audio_service_.HasEncoder()) {              // RAM terlalu terpecah: mulai ulang sekarang agar mikrofon pulih
+            ESP_LOGE(TAG, "Encoder tak pulih setelah lagu, restart");
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            esp_restart();
+        }
+    }
 
     FinishedCallback callback;
     uint32_t completed_playback_id = 0;
