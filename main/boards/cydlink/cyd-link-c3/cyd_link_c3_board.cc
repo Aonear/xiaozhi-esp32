@@ -71,6 +71,8 @@ static void RunDormant() {
     }
 }
 
+static int64_t g_event_us = 0;   // waktu terakhir Boxmy memulai obrolan sendiri
+
 class CydLinkC3Board : public WifiBoard {
 private:
     Button boot_button_;
@@ -110,6 +112,8 @@ private:
         link.Init(CYD_UART_TX_GPIO, CYD_UART_RX_GPIO, CYD_UART_BAUD);
         link.SetTouchCallback([](uint8_t action) {
             // 1 = mulai/berhenti bicara, 2 = hentikan jawaban: keduanya lewat ToggleChatState
+            // Ketukan beruntun pada Boxmy jangan memutus obrolan yang baru dimulai oleh kejadian (reaksi sendiri) selama 6 detik.
+            if (g_event_us && esp_timer_get_time() - g_event_us < 6LL * 1000000) return;
             Application::GetInstance().ToggleChatState();
         });
         link.SetPowerCallback([](uint8_t cmd) {
@@ -136,6 +140,7 @@ private:
             if (t.empty()) ESP_LOGI(TAG, "Boxmy: kejadian %u dilewati (idle=%d, jeda/boot)", (unsigned)p[0], (int)idle);
             if (!t.empty()) {
                 ESP_LOGI(TAG, "Kejadian Boxmy %u -> AI", (unsigned)p[0]);
+                g_event_us = esp_timer_get_time();
                 Application::GetInstance().EventInvoke(t);
             }
         });
