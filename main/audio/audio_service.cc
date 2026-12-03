@@ -526,6 +526,11 @@ void AudioService::OpusCodecTask() {
                         enc_lock.unlock();
                         RestoreEncoder();
                         enc_lock.lock();
+                        static int fails = 0;
+                        if (opus_encoder_ == nullptr && ++fails >= 2) {   // RAM terlalu terpecah untuk encoder: mulai ulang agar mikrofon pulih
+                            ESP_LOGE(TAG, "Encoder tak bisa dipulihkan, restart");
+                            esp_restart();
+                        }
                     }
                 }
                 static int enc_err = 0;

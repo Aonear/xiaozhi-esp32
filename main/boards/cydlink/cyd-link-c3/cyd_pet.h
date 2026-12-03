@@ -104,13 +104,12 @@ inline std::string Compose(uint8_t kind, bool idle) {
     int pick = (int)(esp_random() % (uint32_t)t->n);
     if (t->n > 1 && pick == last_pick[kind]) pick = (pick + 1 + esp_random() % (t->n - 1)) % t->n;
     last_pick[kind] = pick;
-    char buf[420];
-    const char* tw = TimeWord();
-    snprintf(buf, sizeof(buf),
-             "[Kejadian: %s. Waktu: %s. Moodmu: %s. Tanggapi sendiri dengan SATU kalimat pendek, nada %s, pakai gayamu. "
-             "Inspirasi (jangan disalin persis): %s]",
-             t->situasi, tw[0] ? tw : "tidak diketahui", MoodWord(), t->gaya, t->v[pick]);
-    return std::string(buf);
+    // Server XiaoZhi menolak teks panjang pada "detect" (maks. pendek seperti kata bangun): kirim penanda singkat saja.
+    // Cara menanggapinya diatur di Role Introduction (xiaozhi.me).
+    static const char* const kTag[12] = {"", "*dicolek*", "*diketuk terus*", "*dibangunin tidur*", "*sepi sekali*", "*baterai tipis*",
+                                         "*baterai sekarat*", "", "*ngantuk berat*", "*digelitik*", "", "*baru menyala*"};
+    (void)pick;
+    return std::string(kind < 12 ? kTag[kind] : "");
 }
 
 }  // namespace CydPet
