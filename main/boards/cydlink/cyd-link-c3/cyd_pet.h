@@ -106,10 +106,23 @@ inline std::string Compose(uint8_t kind, bool idle) {
     last_pick[kind] = pick;
     // Server XiaoZhi menolak teks panjang pada "detect" (maks. pendek seperti kata bangun): kirim penanda singkat saja.
     // Cara menanggapinya diatur di Role Introduction (xiaozhi.me).
-    static const char* const kTag[12] = {"", "*dicolek*", "*diketuk terus*", "*dibangunin tidur*", "*sepi sekali*", "*baterai tipis*",
-                                         "*baterai sekarat*", "", "*ngantuk berat*", "*digelitik*", "", "*baru menyala*"};
+    static const char* const kV[12][6] = {
+        {}, {"*dicolek*", "*disentuh sekilas*", "*dielus pelan*", "*dipencet sekali*", "*ditoel*", "*disapa lewat sentuhan*"},
+        {"*diketuk terus*", "*diketuk-ketuk berkali-kali*", "*dicolek bertubi-tubi*", "*dipencet terus*", "*digedor pelan*", "*diketuk tanpa henti*"},
+        {"*dibangunin tidur*", "*dikagetin pas tidur*", "*ditoel waktu tidur*", "*dibangunin mendadak*", "*diganggu saat mimpi*", "*dicolek waktu ngorok*"},
+        {"*sepi sekali*", "*lama tidak disentuh*", "*tidak ada yang ngobrol*", "*sendirian lama*", "*dicuekin*", "*sunyi banget*"},
+        {"*baterai tipis*", "*baterai hampir habis*", "*daya menipis*", "*lemas butuh charge*", "*baterai mau habis*", "*perut kosong butuh charge*"},
+        {"*baterai sekarat*", "*baterai kritis*", "*daya nyaris habis*", "*mau mati lampu*", "*baterai tinggal sedikit sekali*", "*darurat charge*"},
+        {}, {"*ngantuk berat*", "*mata berat sepi*", "*mau tidur*", "*menguap*", "*bosan lalu ngantuk*", "*kelopak mata turun*"},
+        {"*digelitik*", "*dicolek geli*", "*digelitikin*", "*dikili-kili*", "*kena kitik*", "*digelitik lagi*"},
+        {}, {"*baru menyala*", "*baru bangun*", "*baru dinyalakan*", "*baru hidup*", "*baru on*", "*baru melek*"}};
     (void)pick;
-    return std::string(kind < 12 ? kTag[kind] : "");
+    if (kind >= 12 || !kV[kind][0]) return "";
+    int vi = (int)(esp_random() % 6);
+    static int last_vi[12] = {0};
+    if (vi == last_vi[kind]) vi = (vi + 1 + esp_random() % 5) % 6;   // jangan sama berurutan
+    last_vi[kind] = vi;
+    return std::string(kV[kind][vi]);
 }
 
 }  // namespace CydPet
