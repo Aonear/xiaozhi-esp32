@@ -2,6 +2,7 @@
 #include "uart_audio_codec.h"
 #include "cyd_display.h"
 #include "cyd_link.h"
+#include "cyd_pet.h"
 #include "application.h"
 #include "mcp_server.h"
 #include "button.h"
@@ -124,7 +125,26 @@ private:
             if (item == 3) CydSetup::Request(val != 0);            // mode pengaturan (hotspot CYD-Setup)
             else if (item == 4) CydSetup::ApplyToCyd();            // CYD minta judul/warna/status terbaru
         });
+        link.SetPetCallback([](const uint8_t* p, uint16_t n) {          // kejadian Boxmy dari CYD (sentuhan, sepi, baterai)
+            auto& st = CydPet::St();
+            st.joy = p[1]; st.energy = p[2]; st.bat = p[3];
+            if (p[0] == 0) return;                                        // 0 = hanya status
+            bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle && !CydYt::Busy() && !CydNet::Busy() &&
+                        !CydSetup::Active();
+            std::string t = CydPet::Compose(p[0], idle);
+            if (!t.empty()) {
+                ESP_LOGI(TAG, "Kejadian Boxmy %u -> AI", (unsigned)p[0]);
+                Application::GetInstance().EventInvoke(t);
+            }
+        });
         link.SetTickCallback([]() {
+            static bool boot_greeted = false;                             // sapaan sekali setelah menyala
+            if (!boot_greeted && esp_timer_get_time() > 45LL * 1000000) {
+                boot_greeted = true;
+                bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle && !CydYt::Busy() && !CydNet::Busy();
+                std::string t = CydPet::Compose(CydPet::kBoot, idle);
+                if (!t.empty()) Application::GetInstance().EventInvoke(t);
+            }
             static uint8_t last_state = 255, last_emo = 255;
             static int64_t last_send_us = 0;
             auto& l = CydLink::GetInstance();
@@ -209,6 +229,19 @@ public:
                     }
                 }
                 return false;
+            });
+        mcp.AddTool("self.cyd.get_status",
+            "Check your own body state: battery percent, how happy you feel and how much energy you have, and the time of day. "
+            "Call this when the user asks how you are, whether you are tired or hungry, how much battery is left, or when "
+            "you want your reply to reflect your real mood. Values are 0-100; battery -1 means unknown.",
+            PropertyList(),
+            [](const PropertyList&) -> ReturnValue {
+                auto& st = CydPet::St();
+                int bat = st.bat.load() == 255 ? -1 : (int)st.bat.load();
+                char b[200];
+                snprintf(b, sizeof(b), "{\"battery_percent\":%d,\"happiness\":%u,\"energy\":%u,\"time_of_day\":\"%s\",\"mood\":\"%s\"}",
+                         bat, (unsigned)st.joy.load(), (unsigned)st.energy.load(), CydPet::TimeWord(), CydPet::MoodWord());
+                return std::string(b);
             });
         mcp.AddTool("self.cyd.set_volume",
             "Set the volume of the assistant voice on the dashboard speaker, from 0 to 100 percent.",

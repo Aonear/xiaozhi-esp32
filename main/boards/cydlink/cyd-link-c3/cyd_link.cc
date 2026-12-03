@@ -186,6 +186,7 @@ void CydLink::Handle(uint8_t type, const uint8_t* p, uint16_t n) {
         }
     }
     if (type == AIP_NET_REQ && n >= 2 && net_cb_) net_cb_(p, n);
+    if (type == 0x87 && n >= 4 && pet_cb_) pet_cb_(p, n);
     // AIP_BUFFER diterima tapi tidak dipakai: laju kirim diatur lewat waktu real-time di AudioWrite
 }
 

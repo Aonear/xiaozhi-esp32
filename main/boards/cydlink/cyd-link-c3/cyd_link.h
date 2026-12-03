@@ -18,6 +18,7 @@ public:
     void SetTouchCallback(std::function<void(uint8_t)> cb) { touch_cb_ = cb; }
     void SetTickCallback(std::function<void()> cb) { tick_cb_ = cb; }
     void SetPowerCallback(std::function<void(uint8_t)> cb) { power_cb_ = cb; }
+    void SetPetCallback(std::function<void(const uint8_t*, uint16_t)> cb) { pet_cb_ = cb; }   // paket AIP_PET (0x87) dari CYD: [jenis, senang%, tenaga%, baterai%]
     void SetNetCallback(std::function<void(const uint8_t*, uint16_t)> cb) { net_cb_ = cb; }   // paket NET_REQ (0x86) dari CYD
     void SendNet(const uint8_t* p, uint16_t n) { Send(0x0A, p, n); }
     void SendCmd(const uint8_t* p, uint16_t n) { Send(0x0D, p, n); }                         // perintah suara ke CYD
@@ -59,6 +60,7 @@ private:
     std::function<void(uint8_t)> power_cb_;
     std::function<void(uint8_t, uint8_t)> ctrl_cb_;
     std::function<void(const uint8_t*, uint16_t)> net_cb_;
+    std::function<void(const uint8_t*, uint16_t)> pet_cb_;
     bool streaming_ = false;
     int64_t play_end_us_ = 0;
 };

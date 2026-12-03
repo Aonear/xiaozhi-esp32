@@ -991,6 +991,12 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+    if (!pending_event_text_.empty()) {          // kejadian dari firmware (Boxmy bereaksi sendiri)
+        protocol_->SendWakeWordDetected(pending_event_text_);
+        pending_event_text_.clear();
+        SetListeningMode(GetDefaultListeningMode());
+        return;
+    }
 #if CONFIG_SEND_WAKE_WORD_DATA
     // Encode and send the wake word data to the server
     while (auto packet = audio_service_.PopWakeWordPacket()) {
@@ -1394,6 +1400,15 @@ bool Application::UpgradeFirmware(const std::string& url, const std::string& ver
         Reboot();
         return true;
     }
+}
+
+void Application::EventInvoke(const std::string& text) {
+    if (!protocol_ || text.empty()) return;
+    Schedule([this, text]() {
+        if (GetDeviceState() != kDeviceStateIdle) return;
+        pending_event_text_ = text;
+        BeginWakeWordInvoke("event");
+    });
 }
 
 void Application::WakeWordInvoke(const std::string& wake_word) {
