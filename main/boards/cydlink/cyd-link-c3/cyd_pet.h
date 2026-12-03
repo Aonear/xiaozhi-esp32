@@ -108,7 +108,7 @@ inline std::string Compose(uint8_t kind, bool idle) {
     const char* tw = TimeWord();
     snprintf(buf, sizeof(buf),
              "[Kejadian: %s. Waktu: %s. Moodmu: %s. Tanggapi sendiri dengan SATU kalimat pendek, nada %s, pakai gayamu. "
-             "Inspirasi (jangan disalin persis): \"%s\"]",
+             "Inspirasi (jangan disalin persis): %s]",
              t->situasi, tw[0] ? tw : "tidak diketahui", MoodWord(), t->gaya, t->v[pick]);
     return std::string(buf);
 }

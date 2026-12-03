@@ -519,10 +519,22 @@ void AudioService::OpusCodecTask() {
                     ESP_LOGE(TAG, "Failed to encode audio, error code: %d", ret);
                 }
             } else {
-                ESP_LOGE(TAG,
-                         "Failed to encode audio: encoder not configured or invalid frame size "
-                         "(got %u, expected %u)",
-                         task.pcm.size(), encoder_frame_size_);
+                if (opus_encoder_ == nullptr) {            // encoder gagal dipulihkan setelah lagu (RAM terpecah): coba lagi tiap 3 detik
+                    int64_t nowu = esp_timer_get_time();
+                    if (nowu - encoder_retry_us_ > 3000000) {
+                        encoder_retry_us_ = nowu;
+                        enc_lock.unlock();
+                        RestoreEncoder();
+                        enc_lock.lock();
+                    }
+                }
+                static int enc_err = 0;
+                if ((enc_err++ % 50) == 0) {
+                    ESP_LOGE(TAG,
+                             "Failed to encode audio: encoder not configured or invalid frame size "
+                             "(got %u, expected %u)",
+                             task.pcm.size(), encoder_frame_size_);
+                }
             }
             lock.lock();
         }

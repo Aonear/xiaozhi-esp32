@@ -275,10 +275,17 @@ void YtTask(void* arg) {
         app.SuspendWakeWord(true);                             // 1) langsung ke YouTube (HTTPS): model wake word dilepas agar RAM cukup
         vTaskDelay(pdMS_TO_TICKS(300));
         ESP_LOGI(TAG, "RAM bebas setelah wake word dilepas: %u", (unsigned)esp_get_free_heap_size());
-        ok = ResolveDirect(*q, url, title);
-        if (!ok) {
+        // Kalau server musik (Termux) terdengar di WiFi ini, pakai dulu: HTTP polos, tidak butuh blok RAM besar untuk TLS.
+        bool server_up = !CydSetup::Get("ys", "").empty();
+        if (!server_up) { std::string d = Discover(2300); if (!d.empty()) { g_found = d; server_up = true; } }
+        if (server_up) {
+            ESP_LOGI(TAG, "server musik terdeteksi, dipakai lebih dulu");
+            ok = ResolveViaServer(*q, url, title);
+        }
+        if (!ok) ok = ResolveDirect(*q, url, title);           // langsung ke YouTube (HTTPS)
+        if (!ok && !server_up) {
             ESP_LOGW(TAG, "jalur langsung gagal, coba server musik");
-            ok = ResolveViaServer(*q, url, title);             // 2) server sendiri (HTTP polos, hemat RAM)
+            ok = ResolveViaServer(*q, url, title);             // server sendiri (HTTP polos, hemat RAM)
         }
         if (!ok) {
             ESP_LOGW(TAG, "server tidak menjawab, coba Piped publik");

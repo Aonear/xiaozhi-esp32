@@ -75,8 +75,15 @@ void Protocol::SendAbortSpeaking(AbortReason reason) {
 }
 
 void Protocol::SendWakeWordDetected(const std::string& wake_word) {
+    std::string esc;                                   // teks bisa memuat tanda kutip/baris baru (mis. kejadian Boxmy): lolos-kan agar JSON sah
+    esc.reserve(wake_word.size() + 8);
+    for (unsigned char c : wake_word) {
+        if (c == '"' || c == '\\') { esc += '\\'; esc += (char)c; }
+        else if (c < 0x20) esc += ' ';
+        else esc += (char)c;
+    }
     std::string json = "{\"session_id\":\"" + session_id_ +
-                       "\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + wake_word +
+                       "\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"" + esc +
                        "\"}";
     SendText(json);
 }
