@@ -254,7 +254,9 @@ void NotifyPlayer::WorkerTask() {
         if (is_yt) {
             url += "&range=" + std::to_string(pos) + "-" + std::to_string(pos + kChunk - 1);
             // URL googlevideo terikat ke klien yang memintanya (parameter c=IOS / c=ANDROID); samakan User-Agent
-            if (audio_url.find("c=ANDROID") != std::string::npos)
+            if (audio_url.find("c=ANDROID_VR") != std::string::npos)
+                http->SetHeader("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+            else if (audio_url.find("c=ANDROID") != std::string::npos)
                 http->SetHeader("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip");
             else if (audio_url.find("c=IOS") != std::string::npos)
                 http->SetHeader("User-Agent", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)");
@@ -269,6 +271,11 @@ void NotifyPlayer::WorkerTask() {
                             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         if (opened) {
             auto status = http->GetStatusCode();
+            if (is_yt) {
+                size_t cp = audio_url.find("c=");
+                ESP_LOGI(TAG, "potongan %d: HTTP %d, klien %s", part, status ? *status : -1,
+                         cp == std::string::npos ? "?" : audio_url.substr(cp + 2, audio_url.find('&', cp) == std::string::npos ? 12 : audio_url.find('&', cp) - cp - 2).c_str());
+            }
             if (status && *status >= 200 && *status < 300 && !IsCancelled(playback_id)) {
                 std::array<char, kHttpReadBufferSize> buffer;
                 while (!packet_error && !IsCancelled(playback_id)) {
@@ -312,7 +319,7 @@ void NotifyPlayer::WorkerTask() {
             } else if (!status) {
                 ESP_LOGE(TAG, "Notification HTTP status failed: %s", status.error().ToString().c_str());
                 bad = true;
-            } else if (is_yt && pos > 0 && *status >= 400) {
+            } else if (is_yt && pos > 0 && *status == 416) {
                 ended = true;          // potongan berikutnya di luar ukuran berkas: aliran sudah habis
             } else {
                 ESP_LOGE(TAG, "Notification HTTP request returned status %d", *status);
@@ -326,10 +333,11 @@ void NotifyPlayer::WorkerTask() {
         http->Close();
         http.reset();
         if (is_yt && bad && !packet_error && !IsCancelled(playback_id) && retries < 4 && (got > 0 || part == 0 || last_status == 403)) {
-            if (last_status == 403 && !alt_url.empty()) {
-                ESP_LOGW(TAG, "403 dari YouTube: pakai alamat klien cadangan");
-                audio_url = alt_url;
-                alt_url.clear();
+            if ((last_status == 403 || got == 0) && !alt_url.empty()) {   // ditolak/macet tanpa data: coba alamat klien lain
+                ESP_LOGW(TAG, "YouTube menolak/macet (status %d): pakai alamat klien cadangan", last_status);
+                size_t sp = alt_url.find('\x01');
+                if (sp == std::string::npos) { audio_url = alt_url; alt_url.clear(); }
+                else { audio_url = alt_url.substr(0, sp); alt_url.erase(0, sp + 1); }
             }
             // putus karena RAM/jaringan: sambung lagi tepat di byte terakhir yang sudah diterima (aliran demuxer tetap utuh)
             retries++;

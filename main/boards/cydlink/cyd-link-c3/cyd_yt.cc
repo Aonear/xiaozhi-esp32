@@ -200,11 +200,14 @@ bool DirectPlayer(const std::string& id, std::string& audio_url) {
     audio_url.clear();
     struct Cl { const char* name; const char* client; const char* ua; const char* cn; const char* cv; };
     static const Cl kCl[] = {
+        {"ANDROID_VR", "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.60.19\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"androidSdkVersion\":32,\"hl\":\"en\"}",
+         "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "28", "1.60.19"},
         {"IOS", "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\"}",
          "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", "5", "20.10.4"},
         {"ANDROID", "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\",\"osName\":\"Android\",\"osVersion\":\"14\",\"androidSdkVersion\":34,\"hl\":\"en\"}",
          "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip", "3", "20.10.38"},
     };
+    int found = 0;
     for (const Cl& c : kCl) {
         std::string body = std::string("{\"context\":{\"client\":") + c.client + "},\"videoId\":\"" + id + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
         YtScan::PlayerScanner sc;
@@ -218,9 +221,14 @@ bool DirectPlayer(const std::string& id, std::string& audio_url) {
             vTaskDelay(pdMS_TO_TICKS(1500));
         }
         if (sc.Found()) {
-            ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte)", c.name, (unsigned)sc.Url().size());
-            if (audio_url.empty()) audio_url = sc.Url();
-            else { audio_url += '\x01'; audio_url += sc.Url(); return true; }      // alamat kedua = cadangan bila yang pertama kena 403
+            std::string keys;                                     // nama parameter URL (tanpa nilai) untuk diagnosa
+            { const std::string& u = sc.Url(); size_t q = u.find('?');
+              while (q != std::string::npos && q + 1 < u.size()) { size_t e = u.find('=', q + 1); if (e == std::string::npos) break;
+                  std::string k = u.substr(q + 1, e - q - 1); if (k == "n" || k == "pot" || k == "sig" || k == "lsig" || k == "ratebypass" || k == "c") keys += k + ","; q = u.find('&', e); } }
+            ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte, param: %s)", c.name, (unsigned)sc.Url().size(), keys.c_str());
+            if (!audio_url.empty()) audio_url += '\x01';          // alamat berikutnya = cadangan bila yang pertama ditolak/macet
+            audio_url += sc.Url();
+            if (++found >= 3) return true;
             continue;
         }
         ESP_LOGW(TAG, "klien %s: audio tidak ada (status %d)", c.name, st);
