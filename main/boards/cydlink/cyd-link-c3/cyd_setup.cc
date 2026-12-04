@@ -95,9 +95,34 @@ load();
 </script></body></html>)HTML";
 
 // ---------------------------------------------------------------- penyimpanan
+// Nilai bawaan (dipakai selama belum pernah disimpan lewat halaman setup). Rahasia (token) tidak ada di repo:
+// berkas cyd_defaults_secret.h dibuat oleh GitHub Actions dari Secrets saat build.
+#if __has_include("cyd_defaults_secret.h")
+#include "cyd_defaults_secret.h"
+#endif
+#ifndef CYD_DEF_SU
+#define CYD_DEF_SU ""
+#endif
+#ifndef CYD_DEF_SK
+#define CYD_DEF_SK ""
+#endif
+#ifndef CYD_DEF_TT
+#define CYD_DEF_TT ""
+#endif
+#ifndef CYD_DEF_TC
+#define CYD_DEF_TC ""
+#endif
+static const char* DefaultFor(const char* key) {
+    if (!strcmp(key, "lo")) return "1";                        // lirik online: aktif
+    if (!strcmp(key, "su")) return CYD_DEF_SU;
+    if (!strcmp(key, "sk")) return CYD_DEF_SK;
+    if (!strcmp(key, "tt")) return CYD_DEF_TT;
+    if (!strcmp(key, "tc")) return CYD_DEF_TC;
+    return "";
+}
 std::string CydSetup::Get(const char* key, const char* def) {
     Settings s(kNs, false);
-    return s.GetString(key, def);
+    return s.GetString(key, (def && def[0]) ? def : DefaultFor(key));
 }
 static void Put(const char* key, const std::string& v) {
     Settings s(kNs, true);

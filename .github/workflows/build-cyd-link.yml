@@ -12,6 +12,19 @@ jobs:
       image: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
+      - name: Nilai bawaan setup (dari Secrets, tidak masuk repo)
+        shell: bash
+        env:
+          D_SU: ${{ secrets.CYD_DEF_SU }}
+          D_SK: ${{ secrets.CYD_DEF_SK }}
+          D_TT: ${{ secrets.CYD_DEF_TT }}
+          D_TC: ${{ secrets.CYD_DEF_TC }}
+        run: |
+          f=main/boards/cydlink/cyd-link-c3/cyd_defaults_secret.h
+          : > "$f"
+          for k in SU SK TT TC; do
+            v="D_$k"; printf '#define CYD_DEF_%s "%s"\n' "$k" "${!v}" >> "$f"
+          done
       - name: Build
         shell: bash
         run: |
