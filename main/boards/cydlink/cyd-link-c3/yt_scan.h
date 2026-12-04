@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <cctype>
 
 namespace YtScan {
 
@@ -187,6 +189,44 @@ private:
     void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
     std::string acc_, best_;
     int best_rank_ = 0;
+};
+
+
+// Respons /next InnerTube dengan playlistId "RD<id>" (radio/Mix = lagu serupa): kumpulkan videoId item playlist.
+// Bila tidak ada playlistPanelVideoRenderer, pakai semua videoId yang terlihat (cadangan).
+class NextScanner {
+public:
+    bool Feed(const char* p, size_t n) {                  // false = sudah cukup
+        acc_.append(p, n);
+        static const char kM[] = "\"playlistPanelVideoRenderer\"";
+        static const char kV[] = "\"videoId\":\"";
+        for (;;) {
+            size_t m = acc_.find(kM), v = acc_.find(kV);
+            if (m == std::string::npos && v == std::string::npos) { Trim(40); return true; }
+            if (m != std::string::npos && (v == std::string::npos || m < v)) { panel_ = true; acc_.erase(0, m + sizeof(kM) - 1); continue; }
+            size_t s = v + sizeof(kV) - 1;
+            if (acc_.size() < s + 11) { acc_.erase(0, v); return true; }
+            std::string id = acc_.substr(s, 11);
+            acc_.erase(0, s + 11);
+            if (!ValidId(id)) continue;
+            if (panel_) { Add(list_, id); panel_ = false; if (list_.size() >= 12) return false; }
+            else if (generic_.size() < 24) Add(generic_, id);
+        }
+    }
+    const std::vector<std::string>& Ids() const { return list_.empty() ? generic_ : list_; }
+private:
+    static bool ValidId(const std::string& id) {
+        for (char c : id) if (!(isalnum((unsigned char)c) || c == '_' || c == '-')) return false;
+        return true;
+    }
+    static void Add(std::vector<std::string>& v, const std::string& id) {
+        for (auto& x : v) if (x == id) return;
+        v.push_back(id);
+    }
+    void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
+    std::string acc_;
+    std::vector<std::string> list_, generic_;
+    bool panel_ = false;
 };
 
 }  // namespace YtScan

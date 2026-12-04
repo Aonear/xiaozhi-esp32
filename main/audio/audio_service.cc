@@ -1,4 +1,5 @@
 #include "audio_service.h"
+#include "music_mode.h"
 #include <esp_system.h>
 #include <esp_log.h>
 #include <cstring>
@@ -61,9 +62,9 @@ void AudioService::Initialize(AudioCodec* codec) {
         decoder_frame_size_ = decoder_sample_rate_ / 1000 * OPUS_FRAME_DURATION_MS;
     }
     esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
-    ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
+    if (!MusicMode::Active()) ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);   // mode musik: tanpa encoder mikrofon (hemat RAM)
     if (opus_encoder_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to create audio encoder, error code: %d", ret);
+        if (!MusicMode::Active()) ESP_LOGE(TAG, "Failed to create audio encoder, error code: %d", ret);
     } else {
         encoder_sample_rate_ = 16000;
         encoder_duration_ms_ = OPUS_FRAME_DURATION_MS;
@@ -519,7 +520,7 @@ void AudioService::OpusCodecTask() {
                     ESP_LOGE(TAG, "Failed to encode audio, error code: %d", ret);
                 }
             } else {
-                if (opus_encoder_ == nullptr) {            // encoder gagal dipulihkan setelah lagu (RAM terpecah): coba lagi tiap 3 detik
+                if (opus_encoder_ == nullptr && !MusicMode::Active()) {            // encoder gagal dipulihkan setelah lagu (RAM terpecah): coba lagi tiap 3 detik
                     int64_t nowu = esp_timer_get_time();
                     if (nowu - encoder_retry_us_ > 3000000) {
                         encoder_retry_us_ = nowu;
@@ -596,7 +597,7 @@ void AudioService::ReleaseEncoder() {
 
 void AudioService::RestoreEncoder() {
     std::lock_guard<std::mutex> lock(encoder_mutex_);
-    if (opus_encoder_ != nullptr) return;
+    if (opus_encoder_ != nullptr || MusicMode::Active()) return;
     esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
     auto ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &opus_encoder_);
     if (opus_encoder_ == nullptr) {
@@ -705,6 +706,10 @@ std::unique_ptr<AudioStreamPacket> AudioService::PopWakeWordPacket() {
 }
 
 void AudioService::EnableWakeWordDetection(bool enable) {
+    if (enable && MusicMode::Active()) {                  // mode musik: model wake word tidak pernah dimuat
+        xEventGroupClearBits(event_group_, AS_EVENT_WAKE_WORD_RUNNING);
+        return;
+    }
     ESP_LOGD(TAG, "%s wake word detection", enable ? "Enabling" : "Disabling");
     if (enable) {
         if (!InitializeAudioEngine()) {
@@ -925,3 +930,5 @@ bool AudioService::InitializeAudioEngine() {
     audio_engine_->EnableDeviceAec(device_aec_enabled_);
     return true;
 }
+
+bool AudioService::HasEncoder() { return opus_encoder_ != nullptr || MusicMode::Active(); }

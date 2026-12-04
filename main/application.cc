@@ -1,4 +1,5 @@
 #include "application.h"
+#include "music_mode.h"
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include "assets.h"
@@ -301,6 +302,15 @@ void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
     auto state = GetDeviceState();
 
+    if (MusicMode::Active() && (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring)) {
+        // Mode musik: lewati aktivasi/OTA/MQTT; langsung ke idle lalu jalankan pemutar.
+        ESP_LOGI(TAG, "Mode musik: jaringan siap, RAM bebas %u, blok terbesar %u", (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        SetDeviceState(kDeviceStateActivating);
+        SetDeviceState(kDeviceStateIdle);
+        if (MusicMode::StartHook()) MusicMode::StartHook()();
+        return;
+    }
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
         // Network is ready, start activation
         SetDeviceState(kDeviceStateActivating);
@@ -1300,6 +1310,7 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     ESP_LOGI(TAG, "Notification playback %lu %s", static_cast<unsigned long>(playback_id),
              success ? "completed" : "failed");
     StopNotification();
+    if (MusicMode::FinishedHook()) MusicMode::FinishedHook()(success);
 }
 
 void Application::Schedule(std::function<void()>&& callback) {

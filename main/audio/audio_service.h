@@ -148,7 +148,7 @@ public:
     // Encoder Opus (mikrofon) memakai puluhan KB; tidak dipakai saat memutar lagu, jadi dilepas dulu supaya TLS/dekoder punya RAM.
     void ReleaseEncoder();
     void RestoreEncoder();
-    bool HasEncoder() { return opus_encoder_ != nullptr; }
+    bool HasEncoder();
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);

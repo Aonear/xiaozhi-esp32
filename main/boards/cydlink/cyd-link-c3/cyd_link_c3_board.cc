@@ -11,6 +11,7 @@
 #include "cyd_setup.h"
 #include "cyd_net.h"
 #include "cyd_yt.h"
+#include "music_mode.h"
 
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -110,9 +111,14 @@ private:
     void InitializeLink() {
         auto& link = CydLink::GetInstance();
         link.Init(CYD_UART_TX_GPIO, CYD_UART_RX_GPIO, CYD_UART_BAUD);
+        MusicMode::StartHook() = []() { CydYt::MusicStart(); };
         link.SetTouchCallback([](uint8_t action) {
             // 1 = mulai/berhenti bicara, 2 = hentikan jawaban: keduanya lewat ToggleChatState
             // Ketukan beruntun pada Boxmy jangan memutus obrolan yang baru dimulai oleh kejadian (reaksi sendiri) selama 6 detik.
+            if (MusicMode::Active()) {                    // mode musik: tombol Berhenti = keluar; ketuk gelembung teks = lagu berikutnya
+                if (action == 1) CydYt::MusicExit(); else CydYt::MusicNext();
+                return;
+            }
             if (g_event_us && esp_timer_get_time() - g_event_us < 6LL * 1000000) return;
             Application::GetInstance().ToggleChatState();
         });
@@ -197,7 +203,7 @@ private:
             if (baseline == 0 && st == 0 && now > 90000000LL) baseline = free_b;
             const uint32_t largest_b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
             // TLS butuh blok utuh ~17 KB: kalau saat idle blok terbesar < 20 KB (terpecah), koneksi aman dan MQTT akan gagal -> restart
-            const bool low = (baseline && st == 0 && free_b < baseline * 60 / 100) || (st == 0 && now > 120000000LL && largest_b < 20000);
+            const bool low = !MusicMode::Active() && ((baseline && st == 0 && free_b < baseline * 60 / 100) || (st == 0 && now > 120000000LL && largest_b < 20000));
             if (low) { if (!low_since_us) low_since_us = now; } else low_since_us = 0;
             if (low && idle_since_us && now - idle_since_us > 30000000LL && now - last_media_us > 45000000LL &&
                 now - low_since_us > 10000000LL) {

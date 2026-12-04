@@ -3,6 +3,10 @@
 #include "cyd_setup.h"
 #include "yt_scan.h"
 #include "application.h"
+#include "board.h"
+#include "music_mode.h"
+#include <deque>
+#include <freertos/semphr.h>
 
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -263,12 +267,116 @@ bool Resolve(const std::string& query, std::string& audio_url, std::string& titl
     return false;
 }
 
+
+// ---- Mode musik: antrean "lagu serupa" (radio/Mix YouTube), diputar berurutan tanpa AI ----
+std::deque<std::string> g_queue;
+std::vector<std::string> g_hist;                          // lagu yang sudah diputar (jangan diulang)
+std::string g_cur;
+SemaphoreHandle_t g_done = nullptr;
+std::atomic<bool> g_skip{false}, g_last_ok{false};
+
+bool Played(const std::string& id) {
+    for (auto& h : g_hist) if (h == id) return true;
+    return false;
+}
+
+// Ambil lagu serupa dari radio YouTube (playlistId "RD<id>"); hasilnya ditambahkan ke antrean.
+bool FetchRelated(const std::string& id) {
+    std::string body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20250925.01.00\",\"hl\":\"en\"}},\"videoId\":\"" +
+                       id + "\",\"playlistId\":\"RD" + id + "\"}";
+    YtScan::NextScanner sc;
+    int st = 0;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        CydNet::HttpStream("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", &body,
+                           {{"Content-Type", "application/json"}, {"User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"}},
+                           [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
+        if (!sc.Ids().empty() || st != -1) break;
+        vTaskDelay(pdMS_TO_TICKS(1500));
+    }
+    int added = 0;
+    for (auto& x : sc.Ids()) {
+        if (x == id || Played(x)) continue;
+        bool dup = false;
+        for (auto& q : g_queue) if (q == x) dup = true;
+        if (dup) continue;
+        g_queue.push_back(x);
+        added++;
+    }
+    ESP_LOGI(TAG, "lagu serupa: +%d (antrean %u, status %d, RAM bebas %u)", added, (unsigned)g_queue.size(), st, (unsigned)esp_get_free_heap_size());
+    return added > 0;
+}
+
+void MusicShow(const std::string& text) {
+    Application::GetInstance().Schedule([text]() { Board::GetInstance().GetDisplay()->SetChatMessage("assistant", text.c_str()); });
+}
+
+[[noreturn]] void MusicQuit(const char* why) {
+    ESP_LOGW(TAG, "mode musik selesai: %s", why);
+    MusicShow(why);
+    vTaskDelay(pdMS_TO_TICKS(3500));
+    esp_restart();                                         // penanda sudah terhapus saat boot: kembali ke mode normal
+    for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+}
+
+void MusicTask(void*) {
+    Application& app = Application::GetInstance();
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    std::string query = MusicMode::Query(), id, title;
+    ESP_LOGI(TAG, "mode musik: \"%s\"", query.c_str());
+    MusicShow("Mencari lagu...");
+    id = IdFromQuery(query);
+    for (int i = 0; i < 3 && id.empty(); i++) {
+        if (DirectSearch(query, id, title)) break;
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+    if (id.empty()) MusicQuit("Lagu tidak ditemukan");
+    int fails = 0;
+    for (;;) {
+        g_cur = id;
+        g_hist.push_back(id);
+        if (g_hist.size() > 40) g_hist.erase(g_hist.begin());
+        if (g_queue.size() < 3) FetchRelated(id);
+        std::string url;
+        bool got = DirectPlayer(id, url);
+        bool ok = false;
+        if (got) {
+            MusicShow(title.empty() ? "Memutar lagu serupa" : title);
+            title.clear();
+            xSemaphoreTake(g_done, 0);
+            g_skip = false;
+            g_last_ok = false;
+            ESP_LOGI(TAG, "mode musik: putar %s (antrean %u)", id.c_str(), (unsigned)g_queue.size());
+            app.PlayAudioUrl(url);
+            bool started = false;
+            int64_t t0 = esp_timer_get_time();
+            for (;;) {
+                if (xSemaphoreTake(g_done, pdMS_TO_TICKS(1000)) == pdTRUE) break;
+                if (app.IsAudioUrlPlaying()) started = true;
+                if (!started && esp_timer_get_time() - t0 > 45LL * 1000000) { app.StopAudioUrl(); break; }
+            }
+            ok = g_last_ok.load() || g_skip.load();
+            app.EndConversationAndWaitIdle(8000);
+        }
+        fails = ok ? 0 : fails + 1;
+        if (fails >= 3) MusicQuit("Lagu gagal diputar, kembali ke mode biasa");
+        if (g_queue.empty()) FetchRelated(id);
+        if (g_queue.empty()) MusicQuit("Tidak ada lagu serupa, kembali ke mode biasa");
+        id = g_queue.front();
+        g_queue.pop_front();
+    }
+}
+
 void YtTask(void* arg) {
     std::string* q = static_cast<std::string*>(arg);
     Application& app = Application::GetInstance();
     if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
     std::string url, title;
     bool idle = app.EndConversationAndWaitIdle(25000);        // tunggu Boxmy selesai bicara; RAM lebih lega saat idle
+    if (idle && !MusicMode::Active()) {                        // lagu = mode musik: restart ke mode minimal agar RAM cukup untuk TLS
+        ESP_LOGI(TAG, "masuk mode musik: \"%s\"", q->c_str());
+        vTaskDelay(pdMS_TO_TICKS(1200));
+        MusicMode::Request(*q);                                // tidak kembali (esp_restart)
+    }
     bool ok = false;
     if (idle) {
         ESP_LOGI(TAG, "mulai cari \"%s\" (RAM bebas %u)", q->c_str(), (unsigned)esp_get_free_heap_size());
@@ -317,3 +425,18 @@ std::string CydYt::Play(const std::string& query) {
 bool CydYt::Busy() { return g_busy.load(); }
 
 void CydYt::Stop() { Application::GetInstance().StopAudioUrl(); }
+
+void CydYt::MusicStart() {
+    if (!g_done) g_done = xSemaphoreCreateBinary();
+    MusicMode::FinishedHook() = [](bool ok) { g_last_ok = ok; if (g_done) xSemaphoreGive(g_done); };
+    xTaskCreate(MusicTask, "yt_music", 8192, nullptr, 2, nullptr);
+}
+void CydYt::MusicNext() {                                  // lewati ke lagu serupa berikutnya
+    g_skip = true;
+    Application::GetInstance().StopAudioUrl();
+    if (g_done) xSemaphoreGive(g_done);
+}
+void CydYt::MusicExit() {                                  // berhenti dan kembali ke mode biasa
+    ESP_LOGI(TAG, "mode musik: keluar");
+    esp_restart();
+}
