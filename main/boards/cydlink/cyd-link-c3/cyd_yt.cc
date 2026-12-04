@@ -4,6 +4,7 @@
 #include "yt_scan.h"
 #include "application.h"
 #include "board.h"
+#include "display.h"
 #include "music_mode.h"
 #include <deque>
 #include <freertos/semphr.h>
