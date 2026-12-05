@@ -348,15 +348,20 @@ void MusicTask(void*) {
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
     if (id.empty()) MusicQuit("Lagu tidak ditemukan");
+    { std::string h = MusicMode::History(); size_t a = 0;      // pulihkan riwayat dari restart sebelumnya
+      while (a < h.size()) { size_t c = h.find(',', a); if (c == std::string::npos) c = h.size(); if (c > a) g_hist.push_back(h.substr(a, c - a)); a = c + 1; } }
     int fails = 0;
+    bool via_server = false;
     for (;;) {
-        if (!g_hist.empty()) {                                 // lagu ke-2 dst: RAM sudah terfragmentasi oleh TLS lagu sebelumnya
+        if (!g_hist.empty()) {                                 // lagu ke-2 dst: RAM bisa terfragmentasi oleh TLS (pencarian/lagu serupa)
             size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            if (big < 70000) {
+            // lewat server HP audio = HTTP polos (tanpa TLS besar); TLS hanya untuk daftar lagu serupa (~20 KB blok)
+            if (big < (via_server ? 24000u : 70000u)) {
                 ESP_LOGW(TAG, "RAM terfragmentasi (blok terbesar %u): mulai ulang mode musik di lagu %s", (unsigned)big, id.c_str());
                 MusicShow("Menyegarkan memori...");
                 vTaskDelay(pdMS_TO_TICKS(800));
-                MusicMode::Request(id);                        // restart; lagu berikutnya mulai dari ID ini
+                std::string hs; for (auto& h : g_hist) { hs += h; hs += ','; }
+                MusicMode::Request(id, hs);                    // restart; lanjut dari ID ini, riwayat terbawa
             }
         }
         g_cur = id;
@@ -364,7 +369,8 @@ void MusicTask(void*) {
         if (g_hist.size() > 40) g_hist.erase(g_hist.begin());
         if (g_queue.size() < 3) FetchRelated(id);
         std::string url, stitle;
-        bool got = ResolveViaServer(id, url, stitle);          // server musik di HP (Termux) lebih dulu: HTTP polos, tanpa PO token
+        bool got = ResolveViaServer(id, url, stitle);
+        via_server = got;          // server musik di HP (Termux) lebih dulu: HTTP polos, tanpa PO token
         if (got) { if (title.empty() && !stitle.empty()) title = stitle; }
         else got = DirectPlayer(id, url);
         bool ok = false;
@@ -384,6 +390,8 @@ void MusicTask(void*) {
                 if (!started && esp_timer_get_time() - t0 > 45LL * 1000000) { app.StopAudioUrl(); break; }
             }
             ok = g_last_ok.load() || g_skip.load();
+            ESP_LOGI(TAG, "lagu berakhir: ok=%d lewati=%d, diputar %d detik, via %s", (int)g_last_ok.load(), (int)g_skip.load(),
+                     (int)((esp_timer_get_time() - t0) / 1000000), via_server ? "server" : "langsung");
             app.EndConversationAndWaitIdle(8000);
         }
         fails = ok ? 0 : fails + 1;

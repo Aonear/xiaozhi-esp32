@@ -8,25 +8,28 @@
 #include "settings.h"
 
 namespace MusicMode {
-struct State { bool init = false, active = false; std::string query; };
+struct State { bool init = false, active = false; std::string query, hist; };
 inline State& S() {
     static State s;
     if (!s.init) {
         s.init = true;
         Settings st("cydmusic", true);
-        if (st.GetInt("mm", 0) == 1) { s.active = true; s.query = st.GetString("q", ""); }
+        if (st.GetInt("mm", 0) == 1) { s.active = true; s.query = st.GetString("q", ""); s.hist = st.GetString("h", ""); }
         st.EraseKey("mm");
         st.EraseKey("q");
+        st.EraseKey("h");
     }
     return s;
 }
 inline bool Active() { return S().active; }
 inline std::string Query() { return S().query; }
-inline void Request(const std::string& q) {
+inline std::string History() { return S().hist; }                      // ID lagu yang sudah diputar (dipisah koma), terbawa lintas restart
+inline void Request(const std::string& q, const std::string& hist = "") {
     {
         Settings st("cydmusic", true);
         st.SetInt("mm", 1);
         st.SetString("q", q.size() > 300 ? q.substr(0, 300) : q);
+        st.SetString("h", hist.size() > 480 ? hist.substr(hist.size() - 480) : hist);
     }
     esp_restart();
 }

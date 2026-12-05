@@ -248,7 +248,7 @@ void NotifyPlayer::WorkerTask() {
     for (int part = 0; !finished && !packet_error && !IsCancelled(playback_id); part++) {
         auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
         if (!http) break;
-        http->SetTimeout(kHttpTimeoutMs);
+        http->SetTimeout(is_yt ? kHttpTimeoutMs : 45000);   // server HP (HTTP polos) boleh jeda sesaat tanpa memutus lagu
         http->SetHeader("Accept", "audio/ogg, application/ogg, audio/webm, */*");
         std::string url = audio_url;
         if (is_yt) {

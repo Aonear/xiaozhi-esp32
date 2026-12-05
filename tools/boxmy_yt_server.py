@@ -13,6 +13,7 @@ BEACON = os.environ.get("BOXMY_BEACON", "0") == "1"   # siaran UDP; default MATI
 WAKE = os.environ.get("BOXMY_WAKE", "demand")          # demand = kunci CPU hanya saat ada permintaan lagu | always | never
 WAKE_HOLD = 120                                         # detik kunci CPU dipertahankan setelah aktivitas terakhir
 FIRST_BYTES_TIMEOUT = 40          # detik menunggu data audio pertama
+ACTIVE = [0]                      # jumlah aliran /a/ yang sedang dikirim (wake-lock tetap menyala)
 STREAMS = {}                      # id -> {"proc", "first", "title", "t"}
 LOCK = threading.Lock()
 
@@ -34,7 +35,7 @@ def wake_touch():
 def wake_loop():
     while True:
         time.sleep(15)
-        if WAKE == "demand" and _wake["on"] and time.time() - _wake["t"] > WAKE_HOLD and not STREAMS:
+        if WAKE == "demand" and _wake["on"] and time.time() - _wake["t"] > WAKE_HOLD and not STREAMS and ACTIVE[0] == 0:
             subprocess.run(["termux-wake-unlock"], capture_output=True)
             _wake["on"] = False
             log("wake-lock OFF (sepi)")
@@ -177,6 +178,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send_json({"error": "id tidak dikenal atau sudah dipakai, panggil /find dulu"}, 404)
             proc = item["proc"]
             sent = 0
+            ACTIVE[0] += 1
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/webm")
@@ -193,6 +195,8 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:
                 log("gagal kirim", vid, e)
             finally:
+                ACTIVE[0] -= 1
+                wake_touch()
                 try:
                     proc.kill()
                 except Exception:
