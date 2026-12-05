@@ -9,9 +9,35 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOXMY_PORT", "8787"))
 YTDLP = os.environ.get("YTDLP", "yt-dlp")
+BEACON = os.environ.get("BOXMY_BEACON", "0") == "1"   # siaran UDP; default MATI (hemat baterai). C3 di hotspot HP cukup pakai alamat gateway.
+WAKE = os.environ.get("BOXMY_WAKE", "demand")          # demand = kunci CPU hanya saat ada permintaan lagu | always | never
+WAKE_HOLD = 120                                         # detik kunci CPU dipertahankan setelah aktivitas terakhir
 FIRST_BYTES_TIMEOUT = 40          # detik menunggu data audio pertama
 STREAMS = {}                      # id -> {"proc", "first", "title", "t"}
 LOCK = threading.Lock()
+
+
+_wake = {"on": False, "t": 0.0}
+
+
+def wake_touch():
+    """Kunci CPU (termux-wake-lock) hanya selama ada aktivitas lagu; dilepas otomatis setelah WAKE_HOLD detik sepi."""
+    if WAKE == "never" or not shutil.which("termux-wake-lock"):
+        return
+    _wake["t"] = time.time()
+    if not _wake["on"]:
+        subprocess.run(["termux-wake-lock"], capture_output=True)
+        _wake["on"] = True
+        log("wake-lock ON")
+
+
+def wake_loop():
+    while True:
+        time.sleep(15)
+        if WAKE == "demand" and _wake["on"] and time.time() - _wake["t"] > WAKE_HOLD and not STREAMS:
+            subprocess.run(["termux-wake-unlock"], capture_output=True)
+            _wake["on"] = False
+            log("wake-lock OFF (sepi)")
 
 
 def log(*a):
@@ -45,7 +71,7 @@ def search(q):
 def spawn(vid):
     cmd = base_cmd() + ["-q", "-f", "251/bestaudio[acodec=opus]/bestaudio", "--retries", "3", "-o", "-",
                         "https://www.youtube.com/watch?v=" + vid]
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lambda: os.nice(5))
 
 
 def start_stream(vid, title):
@@ -108,7 +134,7 @@ def beacon():
                 s.sendto(msg, (a, 8788))
             except Exception:
                 pass
-        time.sleep(2)
+        time.sleep(10)
 
 
 class H(BaseHTTPRequestHandler):
@@ -129,6 +155,8 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/ping":
             return self.send_json({"ok": True})
+        if u.path == "/find" or u.path.startswith("/a/"):
+            wake_touch()
         if u.path == "/find":
             q = urllib.parse.parse_qs(u.query).get("q", [""])[0]
             if not q:
@@ -175,5 +203,13 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     log("Boxmy YT server di port", PORT, "| yt-dlp:", shutil.which(YTDLP) or "TIDAK DITEMUKAN", "| node:", shutil.which("node") or "-")
-    threading.Thread(target=beacon, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    if BEACON:
+        threading.Thread(target=beacon, daemon=True).start()
+    if WAKE == "always" and shutil.which("termux-wake-lock"):
+        subprocess.run(["termux-wake-lock"], capture_output=True)
+    threading.Thread(target=wake_loop, daemon=True).start()
+    try:
+        ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    finally:
+        if shutil.which("termux-wake-unlock"):
+            subprocess.run(["termux-wake-unlock"], capture_output=True)

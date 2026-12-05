@@ -153,10 +153,14 @@ bool ResolveViaServer(const std::string& query, std::string& audio_url, std::str
     };
     std::string ys = CydSetup::Get("ys", "");
     if (!ys.empty()) add(NormBase(ys));
-    std::string d = Discover(3500);
-    if (!d.empty()) { ESP_LOGI(TAG, "server ditemukan lewat siaran: %s", d.c_str()); add(d); }
     add(g_found);
-    add(Gateway());
+    add(Gateway());                                        // hotspot HP: server ada di alamat gateway (tanpa siaran UDP, hemat baterai)
+    for (auto& b : cand) {
+        if (AskServer(b, query, audio_url, title)) { g_found = b; return true; }
+    }
+    cand.clear();
+    std::string d = Discover(3500);                        // terakhir: siaran UDP (hanya bila server dijalankan dengan BOXMY_BEACON=1)
+    if (!d.empty()) { ESP_LOGI(TAG, "server ditemukan lewat siaran: %s", d.c_str()); add(d); }
     for (auto& b : cand) {
         if (AskServer(b, query, audio_url, title)) { g_found = b; return true; }
     }
@@ -359,8 +363,10 @@ void MusicTask(void*) {
         g_hist.push_back(id);
         if (g_hist.size() > 40) g_hist.erase(g_hist.begin());
         if (g_queue.size() < 3) FetchRelated(id);
-        std::string url;
-        bool got = DirectPlayer(id, url);
+        std::string url, stitle;
+        bool got = ResolveViaServer(id, url, stitle);          // server musik di HP (Termux) lebih dulu: HTTP polos, tanpa PO token
+        if (got) { if (title.empty() && !stitle.empty()) title = stitle; }
+        else got = DirectPlayer(id, url);
         bool ok = false;
         if (got) {
             MusicShow(title.empty() ? "Memutar lagu serupa" : title);
