@@ -1273,14 +1273,14 @@ void Application::SuspendWakeWord(bool suspend) {
     vTaskDelay(pdMS_TO_TICKS(600));
 }
 
-void Application::PlayAudioUrl(std::string url) {
-    struct Ctx { Application* app; std::string url; };
-    auto* c = new Ctx{this, std::move(url)};
+void Application::PlayAudioUrl(std::string url, std::vector<NotifySubtitle> subtitles) {
+    struct Ctx { Application* app; std::string url; std::vector<NotifySubtitle> subs; };
+    auto* c = new Ctx{this, std::move(url), std::move(subtitles)};
     BaseType_t ok = xTaskCreate([](void* a) {
         auto* c = static_cast<Ctx*>(a);
         Application* app = c->app;
         if (app->EndConversationAndWaitIdle(25000)) {
-            app->Schedule([app, u = std::move(c->url)]() mutable { app->StartNotification(std::move(u), {}); });
+            app->Schedule([app, u = std::move(c->url), sb = std::move(c->subs)]() mutable { app->StartNotification(std::move(u), std::move(sb)); });
         }
         delete c;
         vTaskDelete(nullptr);

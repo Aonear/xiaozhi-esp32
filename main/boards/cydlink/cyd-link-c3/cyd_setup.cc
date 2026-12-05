@@ -66,6 +66,11 @@ button.g{background:#2a3144;color:#e8eaee}small{color:#8b93a1;display:block}
 <small>Alamat server musik di HP, contoh 192.168.1.5:8787. Kosongkan bila ingin otomatis.</small>
 <input id="ys" placeholder="192.168.1.5:8787">
 <button onclick="save(['ys'])">Simpan server musik</button>
+<small>Volume musik (persen, 100 = normal, 240 = bawaan, makin besar makin keras dan bisa pecah)</small>
+<input id="yg" type="number" min="50" max="400" placeholder="240">
+<small>Geser waktu lirik (milidetik): positif = lirik muncul lebih lambat, negatif = lebih cepat</small>
+<input id="lt" type="number" min="-20000" max="20000" placeholder="0">
+<button onclick="save(['yg','lt'])">Simpan volume dan lirik</button>
 
 <h2>Tampilan CYD</h2>
 <input id="ti" maxlength="24" placeholder="Nama / sapaan (maks 24 huruf)">
@@ -82,7 +87,7 @@ button.g{background:#2a3144;color:#e8eaee}small{color:#8b93a1;display:block}
 <script>
 const $=i=>document.getElementById(i);
 function load(){fetch('/api/get').then(r=>r.json()).then(d=>{
- $('st2').value=d.st||'';$('lo').checked=d.lo==='1';$('su').value=d.su||'';$('sk').value=d.sk||'';$('tt').value=d.tt||'';$('tc').value=d.tc||'';$('ys').value=d.ys||'';
+ $('st2').value=d.st||'';$('lo').checked=d.lo==='1';$('su').value=d.su||'';$('sk').value=d.sk||'';$('tt').value=d.tt||'';$('tc').value=d.tc||'';$('ys').value=d.ys||'';$('yg').value=d.yg||'';$('lt').value=d.lt||'';
  $('ti').value=d.ti||'';$('ac').value='#'+(d.ac||'00c896');
  $('st').textContent='IP '+d.ip+'  |  sinyal '+d.rssi+' dBm\nRAM bebas '+d.heap+' KB  |  WiFi: '+(d.ssid||'-')});}
 function save(keys){const o={};
@@ -172,7 +177,7 @@ static esp_err_t HandleRoot(httpd_req_t* req) {
 }
 static esp_err_t HandleGet(httpd_req_t* req) {
     cJSON* o = cJSON_CreateObject();
-    static const char* keys[] = {"st", "lo", "su", "sk", "ti", "ac", "tt", "tc", "ys"};
+    static const char* keys[] = {"st", "lo", "su", "sk", "ti", "ac", "tt", "tc", "ys", "yg", "lt"};
     for (const char* k : keys) cJSON_AddStringToObject(o, k, CydSetup::Get(k).c_str());
     esp_netif_ip_info_t ip = {};
     esp_netif_t* sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
@@ -204,7 +209,7 @@ static esp_err_t HandleSet(httpd_req_t* req) {
     cJSON* o = ok ? cJSON_Parse(buf) : nullptr;
     free(buf);
     if (!o) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad"); return ESP_FAIL; }
-    static const char* keys[] = {"st", "lo", "su", "sk", "ti", "ac", "tt", "tc", "ys"};
+    static const char* keys[] = {"st", "lo", "su", "sk", "ti", "ac", "tt", "tc", "ys", "yg", "lt"};
     for (const char* k : keys) {
         cJSON* it = cJSON_GetObjectItem(o, k);
         if (cJSON_IsString(it) && it->valuestring) {

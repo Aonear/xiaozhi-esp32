@@ -124,7 +124,7 @@ public:
      * Putar audio dari URL (WebM/Opus atau Ogg/Opus) lewat pemutar notifikasi. Kalau percakapan AI masih berjalan,
      * percakapan diakhiri dulu (maks ~25 dtk menunggu). Aman dipanggil dari task mana pun.
      */
-    void PlayAudioUrl(std::string url);
+    void PlayAudioUrl(std::string url, std::vector<NotifySubtitle> subtitles = {});   // subtitles = lirik bertanda waktu (ms posisi media)
     void StopAudioUrl();
     // Dari task lain: akhiri percakapan AI (setelah AI selesai bicara) lalu tunggu sampai idle. false kalau lewat max_ms.
     bool EndConversationAndWaitIdle(int max_ms);

@@ -236,4 +236,79 @@ private:
     bool panel_ = false;
 };
 
+// Lirik bertanda waktu dari LRCLIB: ambil nilai "syncedLyrics" (string JSON, bisa panjang) dan urai barisnya "[mm:ss.xx] teks".
+// Dipakai streaming (potongan kecil); berhenti (return false) setelah string syncedLyrics pertama yang bukan null selesai.
+class LrcScanner {
+public:
+    struct Line { uint32_t ms; std::string text; };
+    bool Feed(const char* p, size_t n) {
+        if (done_) return false;
+        acc_.append(p, n);
+        size_t i = 0;
+        if (!in_) {
+            static const char kM[] = "\"syncedLyrics\":\"";
+            size_t m = acc_.find(kM);
+            if (m == std::string::npos) { if (acc_.size() > 24) acc_.erase(0, acc_.size() - 24); return true; }
+            i = m + sizeof(kM) - 1;
+            in_ = true;
+        }
+        while (i < acc_.size()) {
+            char c = acc_[i];
+            if (c == '"') { EndLine(); done_ = true; acc_.clear(); return false; }
+            if (c == '\\') {
+                if (i + 1 >= acc_.size()) break;
+                char d = acc_[i + 1];
+                if (d == 'u') {
+                    if (i + 6 > acc_.size()) break;
+                    AppendCp((unsigned)strtoul(acc_.substr(i + 2, 4).c_str(), nullptr, 16));
+                    i += 6;
+                    continue;
+                }
+                i += 2;
+                if (d == 'n') EndLine();
+                else if (d == 't') Add(' ');
+                else if (d != 'r') Add(d);               // \" \\ \/
+                continue;
+            }
+            Add(c);
+            i++;
+        }
+        acc_.erase(0, i);
+        return true;
+    }
+    bool Found() const { return lines_.size() >= 3; }
+    std::vector<Line>& Lines() { return lines_; }
+private:
+    void Add(char c) { if (cur_.size() < 400) cur_ += c; }
+    void AppendCp(unsigned cp) {
+        if (cp < 0x80) Add((char)cp);
+        else if (cp < 0x800) { Add((char)(0xC0 | (cp >> 6))); Add((char)(0x80 | (cp & 0x3F))); }
+        else { Add((char)(0xE0 | (cp >> 12))); Add((char)(0x80 | ((cp >> 6) & 0x3F))); Add((char)(0x80 | (cp & 0x3F))); }
+    }
+    void EndLine() {
+        std::string line;
+        line.swap(cur_);
+        std::vector<uint32_t> ts;
+        size_t k = 0;
+        while (k + 6 < line.size() && line[k] == '[' && isdigit((unsigned char)line[k + 1]) && isdigit((unsigned char)line[k + 2]) && line[k + 3] == ':') {
+            size_t e = line.find(']', k);
+            if (e == std::string::npos) break;
+            unsigned mm = (unsigned)atoi(line.substr(k + 1, 2).c_str());
+            float ss = (float)atof(line.substr(k + 4, e - k - 4).c_str());
+            ts.push_back(mm * 60000u + (uint32_t)(ss * 1000.0f));
+            k = e + 1;
+        }
+        if (ts.empty() || lines_.size() >= 220) return;
+        while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) k++;
+        std::string text = line.substr(k);
+        while (!text.empty() && (text.back() == ' ' || text.back() == '\r')) text.pop_back();
+        if (text.size() > 90) { size_t cut = 90; while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80) cut--; text.resize(cut); }
+        if (text.empty()) text = "\xE2\x99\xAA";                  // jeda instrumental: tampil nada
+        for (uint32_t t : ts) lines_.push_back({t, text});
+    }
+    std::string acc_, cur_;
+    std::vector<Line> lines_;
+    bool in_ = false, done_ = false;
+};
+
 }  // namespace YtScan

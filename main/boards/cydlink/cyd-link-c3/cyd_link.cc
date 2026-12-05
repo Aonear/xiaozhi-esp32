@@ -8,6 +8,9 @@
 #include <esp_timer.h>
 #include <freertos/task.h>
 #include <cstring>
+#include <atomic>
+#include "music_mode.h"
+#include "cyd_setup.h"
 
 #define TAG "CydLink"
 static constexpr uart_port_t kPort = UART_NUM_1;
@@ -118,6 +121,12 @@ void CydLink::AudioWrite(const int16_t* data, int samples, int rate, int volume_
     if (ahead > 330000) vTaskDelay(pdMS_TO_TICKS((ahead - 330000) / 1000 + 1));
 
     int vol = volume_percent < 0 ? 0 : (volume_percent > 100 ? 100 : volume_percent);
+    // mode musik: lagu YouTube jauh lebih pelan dari suara AI, jadi diberi penguat (setup "yg", persen) + pembatas lembut agar tidak pecah
+    static int music_gain = 0;
+    if (MusicMode::Active()) {
+        if (music_gain == 0) { std::string gs = CydSetup::Get("yg", "240"); int g = gs.empty() ? 240 : atoi(gs.c_str()); music_gain = g < 50 ? 50 : (g > 400 ? 400 : g); }
+    }
+    const int gain = MusicMode::Active() ? music_gain : 100;
     uint8_t out[480];                          // 240 sampel 16-bit per paket
     const int per = sizeof(out) / 2;
     int done = 0;
@@ -125,7 +134,11 @@ void CydLink::AudioWrite(const int16_t* data, int samples, int rate, int volume_
         int n = samples - done;
         if (n > per) n = per;
         for (int i = 0; i < n; i++) {
-            int32_t v = ((int32_t)data[done + i] * vol) / 100;
+            int32_t v = (int32_t)(((int64_t)data[done + i] * vol * gain) / 10000);
+            if (gain > 100) {                                                  // pembatas lembut: di atas 20000 ditekan, bukan dipotong keras
+                int32_t a = v < 0 ? -v : v;
+                if (a > 20000) { a = 20000 + (a - 20000) / 4; if (a > 32767) a = 32767; v = v < 0 ? -a : a; }
+            }
             if (v > 32767) v = 32767;
             if (v < -32768) v = -32768;
             out[2 * i] = (uint8_t)(v & 0xFF);

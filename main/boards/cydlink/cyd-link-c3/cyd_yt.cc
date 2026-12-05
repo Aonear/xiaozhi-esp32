@@ -7,6 +7,7 @@
 #include "display.h"
 #include "music_mode.h"
 #include <deque>
+#include <algorithm>
 #include <freertos/semphr.h>
 
 #include <esp_log.h>
@@ -336,6 +337,82 @@ void MusicShow(const std::string& text) {
     for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
 }
 
+// ---- lirik bertanda waktu (LRCLIB) untuk mode musik ----
+static std::string LrcTrim(std::string t) {
+    while (!t.empty() && (t.back() == ' ' || t.back() == '-' || t.back() == '|' || t.back() == ':')) t.pop_back();
+    size_t a = 0;
+    while (a < t.size() && (t[a] == ' ' || t[a] == '-')) a++;
+    return t.substr(a);
+}
+// "Raissa Anggiani, Nuca - Benih (Official Music Video)" -> artis "Raissa Anggiani", judul "Benih"
+static void LrcSplitTitle(const std::string& title, std::string& artist, std::string& track) {
+    std::string t = title;
+    size_t bar = t.find(" | ");
+    if (bar != std::string::npos) t.resize(bar);
+    std::string o;
+    int depth = 0;
+    for (char c : t) {
+        if (c == '(' || c == '[') depth++;
+        else if ((c == ')' || c == ']') && depth > 0) depth--;
+        else if (!depth) o += c;
+    }
+    static const char* const kNoise[] = {"official music video", "official video", "official lyric video", "lyric video", "music video", "video klip", "official audio", "lyrics", "lirik", "official mv", "mv"};
+    for (bool again = true; again;) {
+        again = false;
+        o = LrcTrim(o);
+        std::string lo = o;
+        for (auto& ch : lo) ch = (char)tolower((unsigned char)ch);
+        for (const char* n : kNoise) {
+            size_t nl = strlen(n);
+            if (lo.size() >= nl && lo.compare(lo.size() - nl, nl, n) == 0) { o.resize(o.size() - nl); again = true; break; }
+        }
+    }
+    size_t d = o.find(" - ");
+    if (d != std::string::npos) { artist = LrcTrim(o.substr(0, d)); track = LrcTrim(o.substr(d + 3)); }
+    else { artist.clear(); track = LrcTrim(o); }
+    for (const char* sep : {",", " feat", " ft.", " ft ", " x ", " & ", " dan ", " and "}) {     // artis utama saja
+        size_t k = artist.find(sep);
+        if (k != std::string::npos && k > 0) artist.resize(k);
+    }
+}
+static bool LrcFetch(const std::string& url, YtScan::LrcScanner& sc) {
+    int st = 0;
+    CydNet::HttpStream(url.c_str(), nullptr, {{"User-Agent", "BoxmyC3/1.0 (github.com/Aonear/xiaozhi-esp32)"}},
+                       [&](const char* p, size_t n) { return sc.Feed(p, n); }, 9000, &st);
+    ESP_LOGI(TAG, "lirik: HTTP %d, %u baris", st, (unsigned)sc.Lines().size());
+    return sc.Found();
+}
+static void LoadLyrics(const std::string& title, std::vector<NotifySubtitle>& subs) {
+    subs.clear();
+    if (title.empty() || CydSetup::Get("lo", "1") != "1") return;
+    std::string artist, track;
+    LrcSplitTitle(title, artist, track);
+    if (track.empty()) return;
+    const std::string base = "https://lrclib.net/api/";
+    std::string urls[3];
+    int nu = 0;
+    if (!artist.empty()) urls[nu++] = base + "get?artist_name=" + UrlEnc(artist) + "&track_name=" + UrlEnc(track);
+    urls[nu++] = base + "search?" + (artist.empty() ? "q=" + UrlEnc(track) : "track_name=" + UrlEnc(track) + "&artist_name=" + UrlEnc(artist));
+    if (!artist.empty()) urls[nu++] = base + "search?q=" + UrlEnc(artist + " " + track);
+    YtScan::LrcScanner sc;
+    bool found = false;
+    for (int i = 0; i < nu && !found; i++) found = LrcFetch(urls[i], sc = YtScan::LrcScanner());
+    if (!found) { ESP_LOGI(TAG, "lirik tidak ketemu untuk \"%s\" - \"%s\"", artist.c_str(), track.c_str()); return; }
+    int off = atoi(CydSetup::Get("lt", "0").c_str());
+    auto& L = sc.Lines();
+    std::stable_sort(L.begin(), L.end(), [](const YtScan::LrcScanner::Line& a, const YtScan::LrcScanner::Line& b) { return a.ms < b.ms; });
+    subs.reserve(L.size() + 1);
+    NotifySubtitle first; first.start_ms = 0; first.text = title; subs.push_back(first);
+    for (auto& l : L) {
+        long ms = (long)l.ms + off;
+        NotifySubtitle ns; ns.start_ms = ms < 1 ? 1 : (uint32_t)ms; ns.text = l.text;
+        subs.push_back(ns);
+        if (subs.size() >= 160) break;
+    }
+    ESP_LOGI(TAG, "lirik siap: %u baris (geser %d ms), RAM bebas %u", (unsigned)subs.size(), off, (unsigned)esp_get_free_heap_size());
+    if (esp_get_free_heap_size() < 38000) { ESP_LOGW(TAG, "RAM tipis, lirik dibuang"); subs.clear(); }
+}
+
 void MusicTask(void*) {
     Application& app = Application::GetInstance();
     vTaskDelay(pdMS_TO_TICKS(1500));
@@ -376,12 +453,14 @@ void MusicTask(void*) {
         bool ok = false;
         if (got) {
             MusicShow(title.empty() ? "Memutar lagu serupa" : title);
+            std::vector<NotifySubtitle> subs;
+            LoadLyrics(title, subs);                           // kotak teks = lirik berjalan; judul tetap tampil sebelum baris pertama / bila lirik tak ada
             title.clear();
             xSemaphoreTake(g_done, 0);
             g_skip = false;
             g_last_ok = false;
             ESP_LOGI(TAG, "mode musik: putar %s (antrean %u)", id.c_str(), (unsigned)g_queue.size());
-            app.PlayAudioUrl(url);
+            app.PlayAudioUrl(url, std::move(subs));
             bool started = false;
             int64_t t0 = esp_timer_get_time();
             for (;;) {
