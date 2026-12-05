@@ -134,7 +134,7 @@ def beacon():
                 s.sendto(msg, (a, 8788))
             except Exception:
                 pass
-        time.sleep(10)
+        time.sleep(2)
 
 
 class H(BaseHTTPRequestHandler):

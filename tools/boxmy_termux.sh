@@ -8,4 +8,5 @@ if [ "$1" = "pasang" ]; then
   echo "Selesai. Jalankan: bash boxmy_termux.sh"; exit 0
 fi
 export BOXMY_WAKE=demand      # kunci CPU hanya saat ada lagu; ganti always bila permintaan sering terlewat
+# WiFi rumah (bukan hotspot HP): jalankan dengan  BOXMY_BEACON=1 bash boxmy_termux.sh  agar C3 menemukan server otomatis
 python boxmy_yt_server.py
