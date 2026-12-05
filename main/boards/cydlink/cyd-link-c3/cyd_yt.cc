@@ -198,27 +198,33 @@ bool DirectSearch(const std::string& query, std::string& id, std::string& title)
 
 bool DirectPlayer(const std::string& id, std::string& audio_url) {
     audio_url.clear();
-    struct Cl { const char* name; const char* client; const char* ua; const char* cn; const char* cv; };
+    struct Cl { const char* name; const char* client; const char* ua; const char* cn; const char* cv; bool vr; };
+    // ANDROID_VR tidak butuh PO token (yt-dlp: "Not required"); IOS/ANDROID butuh GVS PO token, jadi hanya cadangan.
+    // Versi 1.65.10 dipakai yt-dlp setelah 1.71.x kadang hanya memberi itag 18 (tanpa audio terpisah); ulangi bila begitu.
     static const Cl kCl[] = {
-        {"ANDROID_VR", "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.60.19\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"androidSdkVersion\":32,\"hl\":\"en\"}",
-         "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "28", "1.60.19"},
+        {"ANDROID_VR", "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.65.10\",\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\",\"osName\":\"Android\",\"osVersion\":\"12L\",\"androidSdkVersion\":32,\"hl\":\"en\"}",
+         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip", "28", "1.65.10", true},
         {"IOS", "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\",\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\",\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\",\"hl\":\"en\"}",
-         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", "5", "20.10.4"},
+         "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)", "5", "20.10.4", false},
         {"ANDROID", "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\",\"osName\":\"Android\",\"osVersion\":\"14\",\"androidSdkVersion\":34,\"hl\":\"en\"}",
-         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip", "3", "20.10.38"},
+         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip", "3", "20.10.38", false},
     };
     int found = 0;
     for (const Cl& c : kCl) {
         std::string body = std::string("{\"context\":{\"client\":") + c.client + "},\"videoId\":\"" + id + "\",\"contentCheckOk\":true,\"racyCheckOk\":true}";
         YtScan::PlayerScanner sc;
         int st = 0;
-        for (int attempt = 0; attempt < 2; attempt++) {       // sambungan gagal (status -1): ulangi sekali
+        const int max_try = c.vr ? 3 : 2;
+        for (int attempt = 0; attempt < max_try; attempt++) {
+            sc = YtScan::PlayerScanner();
             CydNet::HttpStream("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &body,
                                {{"Content-Type", "application/json"}, {"User-Agent", c.ua}, {"X-YouTube-Client-Name", c.cn}, {"X-YouTube-Client-Version", c.cv}},
                                [&](const char* p, size_t n) { return sc.Feed(p, n); }, 20000, &st);
-            if (sc.Found() || st != -1) break;
-            ESP_LOGW(TAG, "klien %s: sambungan gagal, ulangi", c.name);
-            vTaskDelay(pdMS_TO_TICKS(1500));
+            if (sc.Found()) break;
+            ESP_LOGW(TAG, "klien %s: audio tidak ada (HTTP %d, playability=%s, itag=%s)%s", c.name, st, sc.Status().c_str(), sc.Itags().c_str(),
+                     attempt + 1 < max_try ? ", ulangi" : "");
+            if (!(st == -1 || c.vr)) break;                       // hanya sambungan gagal / respons VR bolak-balik yang layak diulang
+            vTaskDelay(pdMS_TO_TICKS(1200));
         }
         if (sc.Found()) {
             std::string keys;                                     // nama parameter URL (tanpa nilai) untuk diagnosa
@@ -228,10 +234,9 @@ bool DirectPlayer(const std::string& id, std::string& audio_url) {
             ESP_LOGI(TAG, "audio langsung ketemu (klien %s, URL %u byte, param: %s)", c.name, (unsigned)sc.Url().size(), keys.c_str());
             if (!audio_url.empty()) audio_url += '\x01';          // alamat berikutnya = cadangan bila yang pertama ditolak/macet
             audio_url += sc.Url();
-            if (++found >= 3) return true;
+            if (c.vr || ++found >= 2) return true;               // VR cukup (tanpa PO token); selain itu maksimal 2 alamat
             continue;
         }
-        ESP_LOGW(TAG, "klien %s: audio tidak ada (status %d)", c.name, st);
     }
     return !audio_url.empty();
 }
@@ -341,6 +346,15 @@ void MusicTask(void*) {
     if (id.empty()) MusicQuit("Lagu tidak ditemukan");
     int fails = 0;
     for (;;) {
+        if (!g_hist.empty()) {                                 // lagu ke-2 dst: RAM sudah terfragmentasi oleh TLS lagu sebelumnya
+            size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (big < 70000) {
+                ESP_LOGW(TAG, "RAM terfragmentasi (blok terbesar %u): mulai ulang mode musik di lagu %s", (unsigned)big, id.c_str());
+                MusicShow("Menyegarkan memori...");
+                vTaskDelay(pdMS_TO_TICKS(800));
+                MusicMode::Request(id);                        // restart; lagu berikutnya mulai dari ID ini
+            }
+        }
         g_cur = id;
         g_hist.push_back(id);
         if (g_hist.size() > 40) g_hist.erase(g_hist.begin());

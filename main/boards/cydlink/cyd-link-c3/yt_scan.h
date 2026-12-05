@@ -148,6 +148,10 @@ class PlayerScanner {
 public:
     bool Feed(const char* p, size_t n) {
         acc_.append(p, n);
+        if (status_.empty()) {                                  // playabilityStatus.status (OK / LOGIN_REQUIRED / UNPLAYABLE ...)
+            size_t s = acc_.find("\"status\":\"");
+            if (s != std::string::npos) { size_t e = acc_.find('"', s + 10); if (e != std::string::npos) status_ = acc_.substr(s + 10, e - s - 10).substr(0, 24); }
+        }
         for (;;) {
             size_t ip = acc_.find("\"itag\":");
             if (ip == std::string::npos) { Trim(10); return true; }
@@ -155,6 +159,7 @@ public:
             while (e < acc_.size() && acc_[e] >= '0' && acc_[e] <= '9') e++;
             if (e >= acc_.size()) { acc_.erase(0, ip); return true; }
             int itag = atoi(acc_.substr(d, e - d).c_str());
+            if (itags_.size() < 40) itags_ += std::to_string(itag) + " ";
             int rank = itag == 251 ? 3 : itag == 250 ? 2 : itag == 249 ? 1 : 0;
             if (!rank || rank <= best_rank_) { acc_.erase(0, e); continue; }
             size_t u = acc_.find("\"url\":\"", e);
@@ -184,10 +189,12 @@ public:
     }
     bool Found() const { return best_rank_ > 0; }
     const std::string& Url() const { return best_; }
+    const std::string& Status() const { return status_; }
+    const std::string& Itags() const { return itags_; }
 private:
     static constexpr size_t kMaxUrl = 4096;
     void Trim(size_t keep) { if (acc_.size() > keep) acc_.erase(0, acc_.size() - keep); }
-    std::string acc_, best_;
+    std::string acc_, best_, status_, itags_;
     int best_rank_ = 0;
 };
 

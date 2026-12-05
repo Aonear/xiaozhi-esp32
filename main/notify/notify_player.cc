@@ -255,7 +255,7 @@ void NotifyPlayer::WorkerTask() {
             url += "&range=" + std::to_string(pos) + "-" + std::to_string(pos + kChunk - 1);
             // URL googlevideo terikat ke klien yang memintanya (parameter c=IOS / c=ANDROID); samakan User-Agent
             if (audio_url.find("c=ANDROID_VR") != std::string::npos)
-                http->SetHeader("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
+                http->SetHeader("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip");
             else if (audio_url.find("c=ANDROID") != std::string::npos)
                 http->SetHeader("User-Agent", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip");
             else if (audio_url.find("c=IOS") != std::string::npos)
@@ -272,7 +272,9 @@ void NotifyPlayer::WorkerTask() {
         if (opened) {
             auto status = http->GetStatusCode();
             if (is_yt) {
-                size_t cp = audio_url.find("c=");
+                size_t cp = audio_url.find("&c=");
+                if (cp == std::string::npos) cp = audio_url.find("?c=");
+                if (cp != std::string::npos) cp += 1;
                 ESP_LOGI(TAG, "potongan %d: HTTP %d, klien %s", part, status ? *status : -1,
                          cp == std::string::npos ? "?" : audio_url.substr(cp + 2, audio_url.find('&', cp) == std::string::npos ? 12 : audio_url.find('&', cp) - cp - 2).c_str());
             }
