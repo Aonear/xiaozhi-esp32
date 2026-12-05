@@ -168,6 +168,32 @@ bool ResolveViaServer(const std::string& query, std::string& audio_url, std::str
     return false;
 }
 
+// Cari server HP yang hidup (untuk sinkron lagu ke slot 2): "ys" > terakhir berhasil > gateway > siaran UDP. Dites lewat /ping.
+std::string FindServerBase() {
+    std::vector<std::string> cand;
+    auto add = [&](const std::string& b) {
+        if (b.empty()) return;
+        for (auto& c : cand) if (c == b) return;
+        cand.push_back(b);
+    };
+    std::string ys = CydSetup::Get("ys", "");
+    if (!ys.empty()) add(NormBase(ys));
+    add(g_found);
+    add(Gateway());
+    for (int pass = 0; pass < 2; pass++) {
+        for (auto& b : cand) {
+            std::string js;
+            if (CydNet::FetchText((b + "/ping").c_str(), js, 64, 4000)) { g_found = b; return b; }
+        }
+        if (pass == 1) break;
+        cand.clear();
+        std::string d = Discover(3500);
+        if (d.empty()) break;
+        add(d);
+    }
+    return "";
+}
+
 // ---- Jalur langsung ke YouTube (InnerTube), tanpa server perantara ----
 // Dites di HP 2026-12-02: klien IOS dan ANDROID memberi alamat audio langsung (itag 251, WebM/Opus); ANDROID_VR minta login;
 // googlevideo menolak HTTP polos (403), jadi semua langkah HTTPS.
@@ -556,3 +582,5 @@ void CydYt::MusicExit() {                                  // berhenti dan kemba
     ESP_LOGI(TAG, "mode musik: keluar");
     esp_restart();
 }
+
+std::string CydYt::ServerBase() { return FindServerBase(); }

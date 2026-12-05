@@ -12,6 +12,7 @@ namespace CydYt {
     void MusicStart();                          // dipanggil Application saat mode musik dan jaringan siap
     void MusicNext();
     void MusicExit();
+    std::string ServerBase();                   // alamat server HP yang hidup ("http://ip:port") atau kosong; dipakai sinkron lagu ke slot 2
     bool Busy();                                // sedang mencari lagu (percakapan AI otomatis jangan dimulai dulu)
 }
 

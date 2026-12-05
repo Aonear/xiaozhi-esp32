@@ -3,8 +3,10 @@
    C3 memanggil:  GET /find?q=judul+lagu  ->  {"id": "...", "title": "..."}   (balas setelah audio benar-benar mengalir)
                   GET /a/<id>             ->  aliran audio WebM/Opus
    Audio diambil oleh yt-dlp sendiri (bukan diteruskan manual), supaya lolos pemeriksaan YouTube.
-   Hanya pustaka standar Python + yt-dlp."""
-import json, os, select, shutil, socket, subprocess, sys, threading, time, urllib.parse
+   Simpan offline: lagu yang diputar sampai habis disalin ke ~/boxmy_musik sebagai MP3 (butuh ffmpeg) + lirik .lrc (LRCLIB).
+   Slot 2 mengambilnya lewat /sync/list, /sync/mp3/<id>, /sync/lrc/<id>, /sync/done/<id>.
+   Hanya pustaka standar Python + yt-dlp + ffmpeg."""
+import json, os, queue, re, select, shutil, socket, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOXMY_PORT", "8787"))
@@ -16,6 +18,13 @@ FIRST_BYTES_TIMEOUT = 40          # detik menunggu data audio pertama
 ACTIVE = [0]                      # jumlah aliran /a/ yang sedang dikirim (wake-lock tetap menyala)
 STREAMS = {}                      # id -> {"proc", "first", "title", "t"}
 LOCK = threading.Lock()
+SAVE = os.environ.get("BOXMY_SAVE", "on") != "off"      # off = tanpa simpan offline
+KEEP = os.environ.get("BOXMY_KEEP", "0") == "1"         # 1 = berkas tetap di HP setelah disalin ke SD
+LIB = os.environ.get("BOXMY_DIR") or os.path.join(os.path.expanduser("~"), "boxmy_musik")
+MAX_MP3 = 9_500_000               # slot 2 tidak memutar berkas > ~10 MB
+INDEX = {}                        # id -> {"name","title","size","lrc","synced","ok"}
+JOBS = queue.Queue()
+PENDING = [0]                     # jumlah lagu menunggu / sedang dikonversi
 
 
 _wake = {"on": False, "t": 0.0}
@@ -138,6 +147,137 @@ def beacon():
         time.sleep(2)
 
 
+# ---------------- simpan offline (MP3 + lirik) untuk sinkron ke slot 2 ----------------
+def idx_path():
+    return os.path.join(LIB, "index.json")
+
+
+def idx_load():
+    try:
+        with open(idx_path()) as f:
+            INDEX.update(json.load(f))
+    except Exception:
+        pass
+
+
+def idx_save():
+    try:
+        tmp = idx_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(INDEX, f)
+        os.replace(tmp, idx_path())
+    except Exception as e:
+        log("indeks gagal disimpan", e)
+
+
+NOISE = re.compile(r"\b(official|video|lyrics?|lirik|audio|mv|m/v|hd|4k|hq|remastered|visualizer|live)\b", re.I)
+
+
+def split_title(title):
+    """Judul YouTube -> (artis, lagu) bersih, mirip pembersih judul di C3."""
+    t = re.sub(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}", " ", title)
+    t = t.split("|")[0]
+    t = NOISE.sub(" ", t)
+    t = re.sub(r"\s+", " ", t).strip(" -_")
+    if " - " in t:
+        a, b = t.split(" - ", 1)
+        a = re.split(r"\s*(?:,|&|feat\.?|ft\.?|x)\s+", a.strip(), 1)[0]
+        return a.strip(), b.strip()
+    return "", t
+
+
+def safe_name(artist, track, vid):
+    raw = (artist + " - " + track) if artist and track else (track or artist)
+    raw = unicodedata.normalize("NFKD", raw).encode("ascii", "ignore").decode()
+    raw = re.sub(r'[\\/:*?"<>|]+', " ", raw)
+    raw = re.sub(r"\s+", " ", raw).strip(" .-_")[:44].strip(" .-_")
+    if len(raw) < 3:
+        raw = "Lagu " + vid
+    used = {v.get("name") for v in INDEX.values()}
+    name = raw
+    if name in used:
+        name = raw[:38].strip() + " " + vid[:5]
+    return name
+
+
+def fetch_lrc(artist, track):
+    def get(u):
+        rq = urllib.request.Request(u, headers={"User-Agent": "BoxmyServer/1.0"})
+        with urllib.request.urlopen(rq, timeout=15) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    q = urllib.parse.quote
+    tries = []
+    if artist and track:
+        tries.append("https://lrclib.net/api/get?artist_name=%s&track_name=%s" % (q(artist), q(track)))
+    tries.append("https://lrclib.net/api/search?q=" + q((artist + " " + track).strip()))
+    for u in tries:
+        try:
+            d = get(u)
+            for it in (d if isinstance(d, list) else [d]):
+                if isinstance(it, dict) and (it.get("syncedLyrics") or "").count("[") >= 3:
+                    return it["syncedLyrics"]
+        except Exception:
+            continue
+    return ""
+
+
+def convert(src, dst, bitrate, mono=False):
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vn", "-map_metadata", "-1",
+           "-ac", "1" if mono else "2", "-ar", "44100", "-b:a", bitrate, "-id3v2_version", "0", dst]
+    p = subprocess.run(cmd, capture_output=True, preexec_fn=lambda: os.nice(10))
+    return p.returncode == 0 and os.path.exists(dst)
+
+
+def save_worker():
+    while True:
+        vid, title, src = JOBS.get()
+        try:
+            wake_touch()
+            artist, track = split_title(title)
+            name = safe_name(artist, track, vid)
+            dst = os.path.join(LIB, name + ".mp3")
+            ok = convert(src, dst, "128k")
+            if ok and os.path.getsize(dst) > MAX_MP3:
+                ok = convert(src, dst, "64k", True)
+            if ok and os.path.getsize(dst) > MAX_MP3:
+                ok = False
+            if not ok:
+                log("simpan gagal/terlalu besar:", title)
+                if os.path.exists(dst):
+                    os.remove(dst)
+                INDEX[vid] = {"name": name, "title": title, "size": 0, "lrc": 0, "synced": True, "ok": False}
+            else:
+                lrc = fetch_lrc(artist, track)
+                lsz = 0
+                if lrc:
+                    with open(os.path.join(LIB, name + ".lrc"), "w", encoding="utf-8") as f:
+                        f.write(lrc)
+                    lsz = len(lrc.encode("utf-8"))
+                INDEX[vid] = {"name": name, "title": title, "size": os.path.getsize(dst), "lrc": lsz, "synced": False, "ok": True}
+                log("tersimpan:", name, INDEX[vid]["size"], "byte, lirik", lsz)
+            idx_save()
+        except Exception as e:
+            log("simpan error", title, e)
+        finally:
+            try:
+                os.remove(src)
+            except Exception:
+                pass
+            PENDING[0] -= 1
+            wake_touch()
+
+
+def enqueue_save(vid, title, src):
+    if vid in INDEX:                                   # sudah pernah disimpan / disalin
+        try:
+            os.remove(src)
+        except Exception:
+            pass
+        return
+    PENDING[0] += 1
+    JOBS.put((vid, title, src))
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -151,6 +291,63 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def send_text(self, text, code=200):
+        b = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_sync(self, u):
+        wake_touch()
+        parts = u.path.split("/")                       # ['', 'sync', op, id]
+        op = parts[2] if len(parts) > 2 else ""
+        vid = parts[3] if len(parts) > 3 else ""
+        if op == "list":
+            rows = [(k, v) for k, v in INDEX.items() if v.get("ok") and not v.get("synced")][:30]
+            out = ["#%d" % PENDING[0]] + ["%s|%d|%d|%s" % (k, v["size"], v["lrc"], v["name"]) for k, v in rows]
+            return self.send_text("\n".join(out) + "\n")
+        it = INDEX.get(vid)
+        if not it or not it.get("ok"):
+            return self.send_text("tidak ada", 404)
+        if op == "done":
+            it["synced"] = True
+            if not KEEP:
+                for ext in (".mp3", ".lrc"):
+                    try:
+                        os.remove(os.path.join(LIB, it["name"] + ext))
+                    except Exception:
+                        pass
+            idx_save()
+            log("disalin ke SD:", it["name"])
+            return self.send_text("ok")
+        if op in ("mp3", "lrc"):
+            path = os.path.join(LIB, it["name"] + "." + op)
+            try:
+                size = os.path.getsize(path)
+                ACTIVE[0] += 1
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/mpeg" if op == "mp3" else "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    with open(path, "rb") as f:
+                        while True:
+                            c = f.read(16384)
+                            if not c:
+                                break
+                            self.wfile.write(c)
+                finally:
+                    ACTIVE[0] -= 1
+                    wake_touch()
+            except (BrokenPipeError, ConnectionResetError):
+                log("sinkron terputus", it["name"])
+            except Exception:
+                return self.send_text("tidak ada", 404)
+            return
+        self.send_text("tidak ada", 404)
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
@@ -179,16 +376,29 @@ class H(BaseHTTPRequestHandler):
             proc = item["proc"]
             sent = 0
             ACTIVE[0] += 1
+            tee, tpath, whole = None, None, False
+            if SAVE and vid not in INDEX and shutil.which("ffmpeg"):
+                try:
+                    os.makedirs(os.path.join(LIB, "tmp"), exist_ok=True)
+                    tpath = os.path.join(LIB, "tmp", vid + ".webm")
+                    tee = open(tpath, "wb")
+                except Exception:
+                    tee = None
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "audio/webm")
                 self.end_headers()
                 self.wfile.write(item["first"]); sent += len(item["first"])
+                if tee:
+                    tee.write(item["first"])
                 while True:
                     chunk = proc.stdout.read(16384)
                     if not chunk:
+                        whole = True
                         break
                     self.wfile.write(chunk); sent += len(chunk)
+                    if tee:
+                        tee.write(chunk)
                 log("selesai", vid, sent, "byte")
             except (BrokenPipeError, ConnectionResetError):
                 log("C3 menutup koneksi", vid, sent, "byte")
@@ -201,12 +411,31 @@ class H(BaseHTTPRequestHandler):
                     proc.kill()
                 except Exception:
                     pass
+                if tee:
+                    try:
+                        tee.close()
+                    except Exception:
+                        pass
+                    if whole and sent > 100000:
+                        enqueue_save(vid, item["title"], tpath)    # didengarkan sampai habis -> simpan
+                    else:
+                        try:
+                            os.remove(tpath)
+                        except Exception:
+                            pass
             return
+        if u.path.startswith("/sync/"):
+            return self.do_sync(u)
         self.send_json({"error": "tidak ada"}, 404)
 
 
 if __name__ == "__main__":
     log("Boxmy YT server di port", PORT, "| yt-dlp:", shutil.which(YTDLP) or "TIDAK DITEMUKAN", "| node:", shutil.which("node") or "-")
+    if SAVE:
+        os.makedirs(LIB, exist_ok=True)
+        idx_load()
+        log("simpan offline:", LIB, "| ffmpeg:", shutil.which("ffmpeg") or "TIDAK ADA (pkg install ffmpeg)", "| tersimpan:", sum(1 for v in INDEX.values() if v.get("ok")))
+        threading.Thread(target=save_worker, daemon=True).start()
     if BEACON:
         threading.Thread(target=beacon, daemon=True).start()
     if WAKE == "always" and shutil.which("termux-wake-lock"):

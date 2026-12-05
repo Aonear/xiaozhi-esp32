@@ -3,7 +3,7 @@
 # Jalankan:  bash boxmy_termux.sh       Berhenti: Ctrl+C (atau ketik exit lalu geser notifikasi Termux)
 cd "$(dirname "$0")"
 if [ "$1" = "pasang" ]; then
-  pkg update -y && pkg install -y python nodejs-lts termux-api
+  pkg update -y && pkg install -y python nodejs-lts termux-api ffmpeg
   pip install -U "yt-dlp[default]"
   echo "Selesai. Jalankan: bash boxmy_termux.sh"; exit 0
 fi

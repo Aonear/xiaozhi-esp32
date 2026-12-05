@@ -3,6 +3,7 @@
 #include <time.h>
 #include "cyd_link.h"
 #include "cyd_setup.h"
+#include "cyd_yt.h"
 #include "board.h"
 #include "http.h"
 #include "application.h"
@@ -195,6 +196,11 @@ void Worker(void*) {
             g_credit = kWindow;
             ESP_LOGI(TAG, "permintaan %d op=%d %s", r.id, r.op, r.url.c_str());
             g_busy = true;
+            if (r.op == OP_GET && r.url.compare(0, 6, "boxmy:") == 0) {            // "boxmy:/sync/list" -> alamat server HP
+                std::string b = CydYt::ServerBase();
+                if (b.empty()) { OutErr(r.id, "server HP tidak ditemukan"); g_busy = false; continue; }
+                r.url = b + r.url.substr(6);
+            }
             if (r.op == OP_SETTING) DoSetting(r); else DoHttp(r);
             g_busy = false;
         }
