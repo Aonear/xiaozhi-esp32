@@ -326,7 +326,10 @@ class H(BaseHTTPRequestHandler):
         if op in ("mp3", "lrc"):
             path = os.path.join(LIB, it["name"] + "." + op)
             try:
-                size = os.path.getsize(path)
+                total = os.path.getsize(path)
+                q = urllib.parse.parse_qs(u.query)
+                off = max(0, min(int(q.get("o", ["0"])[0]), total))        # potongan: ?o=awal&n=panjang (slot 2 mengunduh per 32 KB)
+                size = max(0, min(int(q.get("n", [str(total - off)])[0]), total - off))
                 ACTIVE[0] += 1
                 try:
                     self.send_response(200)
@@ -334,11 +337,14 @@ class H(BaseHTTPRequestHandler):
                     self.send_header("Content-Length", str(size))
                     self.end_headers()
                     with open(path, "rb") as f:
-                        while True:
-                            c = f.read(16384)
+                        f.seek(off)
+                        left = size
+                        while left > 0:
+                            c = f.read(min(16384, left))
                             if not c:
                                 break
                             self.wfile.write(c)
+                            left -= len(c)
                 finally:
                     ACTIVE[0] -= 1
                     wake_touch()
