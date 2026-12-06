@@ -11,6 +11,7 @@
 
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -196,6 +197,7 @@ void Worker(void*) {
             g_credit = kWindow;
             ESP_LOGI(TAG, "permintaan %d op=%d %s", r.id, r.op, r.url.c_str());
             g_busy = true;
+            if (r.op != OP_SETTING) esp_wifi_set_ps(WIFI_PS_NONE);   // Wi-Fi hemat daya (modem sleep) membuat sambungan ke HP gagal "No route to host"; sinkron hanya lancar setelah mode YT mematikannya
             if (r.op == OP_GET && r.url.compare(0, 6, "boxmy:") == 0) {            // "boxmy:/sync/list" -> alamat server HP
                 std::string b = CydYt::ServerBase();
                 if (b.empty()) { OutErr(r.id, "server HP tidak ditemukan"); g_busy = false; continue; }
