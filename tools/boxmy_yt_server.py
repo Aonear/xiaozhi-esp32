@@ -181,7 +181,7 @@ def split_title(title):
     t = re.sub(r"\s+", " ", t).strip(" -_")
     if " - " in t:
         a, b = t.split(" - ", 1)
-        a = re.split(r"\s*(?:,|&|feat\.?|ft\.?|x)\s+", a.strip(), 1)[0]
+        a = re.split(r"\s*(?:,|&|feat\.?|ft\.?|x)\s+", a.strip(), maxsplit=1)[0]
         return a.strip(), b.strip()
     return "", t
 
