@@ -27,6 +27,26 @@ JOBS = queue.Queue()
 PENDING = [0]                     # jumlah lagu menunggu / sedang dikonversi
 
 
+CLIENTS = {}                      # ip -> waktu terakhir minta /sync (untuk keepalive)
+
+
+def keepalive():
+    """Selama C3 sedang menyinkron, kirim paket UDP kecil ke C3 tiap 1,5 detik: menjaga Wi-Fi HP tidak tidur dan
+    menyegarkan tabel ARP di C3 (gejala: 'No route to host' / 'open gagal' di tengah unduhan)."""
+    sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    while True:
+        time.sleep(1.5)
+        now = time.time()
+        for ip, t in list(CLIENTS.items()):
+            if now - t > 90:
+                CLIENTS.pop(ip, None)
+                continue
+            try:
+                sk.sendto(b"k", (ip, 9))
+            except OSError:
+                pass
+
+
 _wake = {"on": False, "t": 0.0}
 
 
@@ -356,6 +376,8 @@ class H(BaseHTTPRequestHandler):
         self.send_text("tidak ada", 404)
 
     def do_GET(self):
+        if self.path.startswith("/sync"):
+            CLIENTS[self.client_address[0]] = time.time()
         u = urllib.parse.urlparse(self.path)
         if u.path == "/ping":
             return self.send_json({"ok": True})
@@ -447,6 +469,7 @@ if __name__ == "__main__":
     if WAKE == "always" and shutil.which("termux-wake-lock"):
         subprocess.run(["termux-wake-lock"], capture_output=True)
     threading.Thread(target=wake_loop, daemon=True).start()
+    threading.Thread(target=keepalive, daemon=True).start()
     try:
         ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
     finally:
