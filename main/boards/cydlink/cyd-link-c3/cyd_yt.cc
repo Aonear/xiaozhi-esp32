@@ -170,6 +170,11 @@ bool ResolveViaServer(const std::string& query, std::string& audio_url, std::str
 
 // Cari server HP yang hidup (untuk sinkron lagu ke slot 2): "ys" > terakhir berhasil > gateway > siaran UDP. Dites lewat /ping.
 std::string FindServerBase() {
+    // Alamat yang sudah terbukti hidup dipakai ulang tanpa /ping baru: /ping gagal bila RAM < 45 KB (saat sinkron RAM sekitar 41-44 KB),
+    // sehingga tiap potongan unduhan ditolak "server tidak ditemukan".
+    static int64_t ok_us = 0;
+    int64_t now_us = esp_timer_get_time();
+    if (!g_found.empty() && (now_us - ok_us < 120000000LL || esp_get_free_heap_size() < 46000)) return g_found;
     std::vector<std::string> cand;
     auto add = [&](const std::string& b) {
         if (b.empty()) return;
@@ -183,7 +188,7 @@ std::string FindServerBase() {
     for (int pass = 0; pass < 2; pass++) {
         for (auto& b : cand) {
             std::string js;
-            if (CydNet::FetchText((b + "/ping").c_str(), js, 64, 4000)) { g_found = b; return b; }
+            if (CydNet::FetchText((b + "/ping").c_str(), js, 64, 4000)) { g_found = b; ok_us = now_us; return b; }
         }
         if (pass == 1) break;
         cand.clear();
