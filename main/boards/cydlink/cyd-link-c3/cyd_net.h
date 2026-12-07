@@ -24,6 +24,7 @@ namespace CydNet {
     bool HttpStream(const char* url, const std::string* post_body, const std::vector<std::pair<std::string, std::string>>& headers,
                     const std::function<bool(const char*, size_t)>& cb, int timeout_ms, int* status_out = nullptr);
     void OnRequest(const uint8_t* p, uint16_t n);  // dipanggil tugas UART (tidak boleh memblokir)
+    void SyncWakeTick();                           // dipanggil berkala: aktifkan lagi wake word 45 dtk setelah sinkron lagu terakhir
 }
 
 #endif

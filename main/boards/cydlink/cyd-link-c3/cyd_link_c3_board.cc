@@ -188,6 +188,8 @@ private:
                 last_send_us = now;
             }
 
+            CydNet::SyncWakeTick();
+
             // 1) WiFi tanpa hemat daya saat sedang bercakap (suara tidak tertahan), hemat daya saat diam
             static int last_ps = -1;
             int want_ps = (st == 1 || st == 2 || st == 3 || CydSetup::Active() || CydNet::Busy()) ? 0 : 1;
