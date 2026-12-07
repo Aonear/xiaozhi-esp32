@@ -294,6 +294,15 @@ def enqueue_save(vid, title, src):
         except Exception:
             pass
         return
+    try:                                               # lagu sama dengan id video lain (judul/nama sama): jangan simpan dua kali
+        artist, track = split_title(title)
+        key = re.sub(r"[^a-z0-9]", "", safe_name(artist, track, vid).lower())
+        for v in INDEX.values():
+            if v.get("ok") and re.sub(r"[^a-z0-9]", "", str(v.get("name", "")).lower()) == key:
+                os.remove(src)
+                return
+    except Exception:
+        pass
     PENDING[0] += 1
     JOBS.put((vid, title, src))
 
