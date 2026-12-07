@@ -519,7 +519,7 @@ void YtTask(void* arg) {
     if (app.IsAudioUrlPlaying()) app.StopAudioUrl();
     std::string url, title;
     bool idle = app.EndConversationAndWaitIdle(25000);        // tunggu Boxmy selesai bicara; RAM lebih lega saat idle
-    if (idle && !MusicMode::Active()) {                        // lagu = mode musik: restart ke mode minimal agar RAM cukup untuk TLS
+    if (idle && (!MusicMode::Active() || MusicMode::Lite())) { // (mode ringan slot 2 juga harus restart ke mode musik) lagu = mode musik: restart ke mode minimal agar RAM cukup untuk TLS
         ESP_LOGI(TAG, "masuk mode musik: \"%s\"", q->c_str());
         vTaskDelay(pdMS_TO_TICKS(1200));
         MusicMode::Request(*q);                                // tidak kembali (esp_restart)
