@@ -574,6 +574,7 @@ bool CydYt::Busy() { return g_busy.load(); }
 void CydYt::Stop() { Application::GetInstance().StopAudioUrl(); }
 
 void CydYt::MusicStart() {
+    if (MusicMode::Lite()) return;                         // mode ringan (slot 2): tidak memutar apa pun
     if (!g_done) g_done = xSemaphoreCreateBinary();
     MusicMode::FinishedHook() = [](bool ok) { g_last_ok = ok; if (g_done) xSemaphoreGive(g_done); };
     xTaskCreate(MusicTask, "yt_music", 8192, nullptr, 2, nullptr);

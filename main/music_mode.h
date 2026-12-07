@@ -22,6 +22,7 @@ inline State& S() {
     return s;
 }
 inline bool Active() { return S().active; }
+inline bool Lite() { return S().active && S().query == "@lite"; }       // mode ringan untuk slot 2 di CYD: tanpa asisten suara, tanpa lagu
 inline std::string Query() { return S().query; }
 inline std::string History() { return S().hist; }                      // ID lagu yang sudah diputar (dipisah koma), terbawa lintas restart
 inline void Request(const std::string& q, const std::string& hist = "") {
@@ -33,6 +34,7 @@ inline void Request(const std::string& q, const std::string& hist = "") {
     }
     esp_restart();
 }
+inline void RequestLite() { Request("@lite"); }
 inline std::function<void()>& StartHook() { static std::function<void()> f; return f; }         // jaringan siap di mode musik
 inline std::function<void(bool)>& FinishedHook() { static std::function<void(bool)> f; return f; }  // satu lagu selesai
 }  // namespace MusicMode

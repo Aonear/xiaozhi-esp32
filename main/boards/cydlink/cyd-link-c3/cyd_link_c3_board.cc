@@ -73,6 +73,7 @@ static void RunDormant() {
 }
 
 static int64_t g_event_us = 0;   // waktu terakhir Boxmy memulai obrolan sendiri
+static int64_t g_lite_hb_us = 0;   // detak terakhir dari slot 2 (mode ringan)
 
 class CydLinkC3Board : public WifiBoard {
 private:
@@ -115,6 +116,7 @@ private:
         link.SetTouchCallback([](uint8_t action) {
             // 1 = mulai/berhenti bicara, 2 = hentikan jawaban: keduanya lewat ToggleChatState
             // Ketukan beruntun pada Boxmy jangan memutus obrolan yang baru dimulai oleh kejadian (reaksi sendiri) selama 6 detik.
+            if (MusicMode::Lite()) return;
             if (MusicMode::Active()) {                    // mode musik: tombol Berhenti = keluar; ketuk gelembung teks = lagu berikutnya
                 if (action == 1) CydYt::MusicExit(); else CydYt::MusicNext();
                 return;
@@ -133,9 +135,18 @@ private:
         CydNet::Init();
         link.SetCtrlCallback([](uint8_t item, uint8_t val) {
             if (item == 3) CydSetup::Request(val != 0);            // mode pengaturan (hotspot CYD-Setup)
+            else if (item == 7) {                                  // detak dari slot 2: C3 masuk mode ringan (tanpa asisten suara) agar RAM lega untuk sinkron lagu/lirik
+                g_lite_hb_us = esp_timer_get_time();
+                if (!MusicMode::Active() && !CydSetup::Active() && !CydYt::Busy()) {
+                    ESP_LOGW(TAG, "Slot 2 terdeteksi: restart ke mode ringan");
+                    vTaskDelay(pdMS_TO_TICKS(300));
+                    MusicMode::RequestLite();                      // tidak kembali (esp_restart)
+                }
+            }
             else if (item == 4) CydSetup::ApplyToCyd();            // CYD minta judul/warna/status terbaru
         });
         link.SetPetCallback([](const uint8_t* p, uint16_t n) {          // kejadian Boxmy dari CYD (sentuhan, sepi, baterai)
+            if (MusicMode::Lite()) return;
             auto& st = CydPet::St();
             st.joy = p[1]; st.energy = p[2]; st.bat = p[3];
             if (p[0] == 0) return;                                        // 0 = hanya status
@@ -152,6 +163,12 @@ private:
         });
         link.SetTickCallback([]() {
             static bool boot_greeted = false;                             // sapaan sekali setelah menyala
+            if (MusicMode::Lite()) {                                      // keluar dari mode ringan bila slot 2 berhenti mengirim detak (CYD pindah ke slot 1)
+                int64_t t = esp_timer_get_time();
+                if (!g_lite_hb_us) g_lite_hb_us = t;
+                if (t - g_lite_hb_us > 30LL * 1000000) { ESP_LOGW(TAG, "Detak slot 2 hilang: restart ke mode normal"); esp_restart(); }
+                boot_greeted = true;
+            }
             if (!boot_greeted && esp_timer_get_time() > 45LL * 1000000) {
                 boot_greeted = true;
                 bool idle = Application::GetInstance().GetDeviceState() == kDeviceStateIdle && !CydYt::Busy() && !CydNet::Busy();
