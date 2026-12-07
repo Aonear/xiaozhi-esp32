@@ -4,7 +4,6 @@
 #include "cyd_link.h"
 #include "cyd_setup.h"
 #include "cyd_yt.h"
-#include "music_mode.h"
 #include "board.h"
 #include "http.h"
 #include "application.h"
@@ -52,9 +51,6 @@ bool g_has_pending = false;
 std::atomic<uint8_t> g_cur_id{0};           // permintaan yang sedang berjalan
 std::atomic<bool> g_cancel{false};
 std::atomic<int> g_credit{kWindow};         // sisa jatah kirim
-std::atomic<bool> g_short_to{false};
-std::atomic<bool> g_ww_susp{false};            // wake word dimatikan selama sinkron lagu (CPU lega: Wi-Fi tidak tersendat)
-std::atomic<int64_t> g_last_sync_us{0};         // permintaan ke server HP: batas tunggu baca pendek (potongan macet cepat diulang)
 std::atomic<uint32_t> g_sent{0};            // total byte data yang sudah didorong ke CYD untuk permintaan ini
 TaskHandle_t g_task = nullptr;
 std::atomic<bool> g_busy{false};
@@ -150,7 +146,7 @@ void DoRaw(const Req& r) {
 void DoHttp(const Req& r) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
     if (!http) { OutErr(r.id, "no http"); return; }
-    http->SetTimeout(g_short_to.load() ? 3500 : 10000);
+    http->SetTimeout(10000);
     http->SetHeader("Accept-Encoding", "identity");
     http->SetHeader("User-Agent", "CYD-Dash/1.0");
     if (r.op == OP_POST) http->SetHeader("Content-Type", "application/json");
@@ -205,15 +201,6 @@ void Worker(void*) {
             ESP_LOGI(TAG, "permintaan %d op=%d %s", r.id, r.op, r.url.c_str());
             g_busy = true;
             if (r.op != OP_SETTING) esp_wifi_set_ps(WIFI_PS_NONE);   // Wi-Fi hemat daya (modem sleep) membuat sambungan ke HP gagal "No route to host"; sinkron hanya lancar setelah mode YT mematikannya
-            g_short_to = (r.op == OP_GET && r.url.compare(0, 11, "boxmy:/sync") == 0);
-            if (g_short_to.load()) {
-                g_last_sync_us = esp_timer_get_time();
-                if (!g_ww_susp.load() && !MusicMode::Active()) {           // pencarian wake word memakan CPU: tanpa itu unduhan tidak tersendat (gejala: lancar setelah menu asisten slot 1)
-                    g_ww_susp = true;
-                    ESP_LOGI(TAG, "sinkron: wake word dimatikan sementara");
-                    Application::GetInstance().SuspendWakeWord(true);
-                }
-            }
             if (r.op == OP_GET && r.url.compare(0, 6, "boxmy:") == 0) {            // "boxmy:/sync/list" -> alamat server HP
                 std::string b = CydYt::ServerBase();
                 if (b.empty()) { OutErr(r.id, "server HP tidak ditemukan"); g_busy = false; continue; }
@@ -492,17 +479,6 @@ void TgTask(void*) {
 }
 
 }  // namespace
-
-void CydNet::SyncWakeTick() {
-    if (!g_ww_susp.load()) return;
-    if (esp_timer_get_time() - g_last_sync_us.load() < 45LL * 1000000) return;
-    g_ww_susp = false;
-    xTaskCreate([](void*) {
-        ESP_LOGI(TAG, "sinkron selesai: wake word dihidupkan lagi");
-        Application::GetInstance().SuspendWakeWord(false);
-        vTaskDelete(nullptr);
-    }, "ww_back", 4096, nullptr, 2, nullptr);
-}
 
 void CydNet::OnRequest(const uint8_t* p, uint16_t n) {
     if (n < 2) return;

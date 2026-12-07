@@ -166,7 +166,7 @@ private:
             if (MusicMode::Lite()) {                                      // keluar dari mode ringan bila slot 2 berhenti mengirim detak (CYD pindah ke slot 1)
                 int64_t t = esp_timer_get_time();
                 if (!g_lite_hb_us) g_lite_hb_us = t;
-                if (t - g_lite_hb_us > 20LL * 1000000) { ESP_LOGW(TAG, "Detak slot 2 hilang: restart ke mode normal"); esp_restart(); }
+                if (t - g_lite_hb_us > 30LL * 1000000) { ESP_LOGW(TAG, "Detak slot 2 hilang: restart ke mode normal"); esp_restart(); }
                 boot_greeted = true;
             }
             if (!boot_greeted && esp_timer_get_time() > 45LL * 1000000) {
@@ -187,8 +187,6 @@ private:
                 last_emo = emo;
                 last_send_us = now;
             }
-
-            CydNet::SyncWakeTick();
 
             // 1) WiFi tanpa hemat daya saat sedang bercakap (suara tidak tertahan), hemat daya saat diam
             static int last_ps = -1;
