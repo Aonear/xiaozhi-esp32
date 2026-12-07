@@ -192,7 +192,7 @@ private:
 
             // 1) WiFi tanpa hemat daya saat sedang bercakap (suara tidak tertahan), hemat daya saat diam
             static int last_ps = -1;
-            int want_ps = (st == 1 || st == 2 || st == 3 || CydSetup::Active() || CydNet::Busy()) ? 0 : 1;
+            int want_ps = (st == 1 || st == 2 || st == 3 || CydSetup::Active() || CydNet::Busy() || MusicMode::Lite()) ? 0 : 1;   // mode ringan (slot 2): Wi-Fi tidak pernah hemat daya, ping dari HP tadi 10-111 ms = modem sleep
             if (want_ps != last_ps &&
                 esp_wifi_set_ps(want_ps == 0 ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM) == ESP_OK) {
                 last_ps = want_ps;
