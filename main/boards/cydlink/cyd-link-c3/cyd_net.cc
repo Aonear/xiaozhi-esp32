@@ -51,6 +51,7 @@ bool g_has_pending = false;
 std::atomic<uint8_t> g_cur_id{0};           // permintaan yang sedang berjalan
 std::atomic<bool> g_cancel{false};
 std::atomic<int> g_credit{kWindow};         // sisa jatah kirim
+std::atomic<uint32_t> g_sent{0};            // total byte data yang sudah didorong ke CYD untuk permintaan ini
 TaskHandle_t g_task = nullptr;
 std::atomic<bool> g_busy{false};
 
@@ -75,6 +76,7 @@ bool Push(uint8_t id, const uint8_t* d, int n) {
             if (esp_timer_get_time() - t0 > 15000000LL) { ESP_LOGW(TAG, "CYD tidak mengambil data"); return false; }
             vTaskDelay(pdMS_TO_TICKS(5));
         }
+        g_sent += c;
         g_credit -= c;
         Out(id, K_DATA, d + off, c);
         off += c;
@@ -195,6 +197,7 @@ void Worker(void*) {
             g_cur_id = r.id;
             g_cancel = false;
             g_credit = kWindow;
+            g_sent = 0;
             ESP_LOGI(TAG, "permintaan %d op=%d %s", r.id, r.op, r.url.c_str());
             g_busy = true;
             if (r.op != OP_SETTING) esp_wifi_set_ps(WIFI_PS_NONE);   // Wi-Fi hemat daya (modem sleep) membuat sambungan ke HP gagal "No route to host"; sinkron hanya lancar setelah mode YT mematikannya
@@ -487,9 +490,17 @@ void CydNet::OnRequest(const uint8_t* p, uint16_t n) {
     }
     if (op == OP_CREDIT) {
         if (n >= 4 && id == g_cur_id.load()) {
-            int v = p[2] | (p[3] << 8);
-            int cur = g_credit.load();
-            g_credit = cur + v > kWindow ? kWindow : cur + v;
+            if (n >= 6) {                                      // kredit kumulatif: total byte yang sudah dikonsumsi CYD. Paket yang hilang pulih oleh paket berikutnya.
+                uint32_t tot = (uint32_t)p[2] | ((uint32_t)p[3] << 8) | ((uint32_t)p[4] << 16) | ((uint32_t)p[5] << 24);
+                int32_t out = (int32_t)(g_sent.load() - tot);
+                if (out < 0) out = 0;
+                int cr = kWindow - out;
+                g_credit = cr < 0 ? 0 : cr;
+            } else {
+                int v = p[2] | (p[3] << 8);
+                int cur = g_credit.load();
+                g_credit = cur + v > kWindow ? kWindow : cur + v;
+            }
         }
         return;
     }
