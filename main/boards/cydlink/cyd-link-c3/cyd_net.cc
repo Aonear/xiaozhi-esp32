@@ -237,8 +237,8 @@ void Worker(void*) {
                 static bool ht20_done = false;               // kanal 13 lebar 40 MHz (HT40) rawan macet di ESP32-C3; paksa 20 MHz
                 if (!ht20_done) {
                     wifi_bandwidth_t bw;
-                    if (esp_wifi_get_bandwidth(WIFI_IF_STA, &bw) == ESP_OK && bw != WIFI_BW_HT20)
-                        ESP_LOGI(TAG, "lebar Wi-Fi -> HT20: %s", esp_err_to_name(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20)));
+                    if (esp_wifi_get_bandwidth(WIFI_IF_STA, &bw) == ESP_OK && bw != WIFI_BW20)
+                        ESP_LOGI(TAG, "lebar Wi-Fi -> HT20: %s", esp_err_to_name(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20)));
                     ht20_done = true;
                 }
             }
