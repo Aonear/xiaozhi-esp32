@@ -12,6 +12,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -143,15 +144,30 @@ void DoRaw(const Req& r) {
 }
 #endif
 
+// panjang potongan sinkron dari "?o=..&n=.." (0 bila bukan unduhan sinkron)
+int SyncChunkLen(const std::string& u) {
+    if (u.find("/sync/mp3/") == std::string::npos && u.find("/sync/lrc/") == std::string::npos) return 0;
+    size_t p = u.find("&n=");
+    if (p == std::string::npos) return 0;
+    int n = atoi(u.c_str() + p + 3);
+    return (n > 0 && n <= 32768) ? n : 0;
+}
+
 void DoHttp(const Req& r) {
     auto http = Board::GetInstance().GetNetwork()->CreateHttp(0);
     if (!http) { OutErr(r.id, "no http"); return; }
-    http->SetTimeout(10000);
+    // Unduhan sinkron: tampung SATU potongan penuh di RAM dulu (jaringan cepat, sambungan HP singkat), baru kirim ke CYD lewat UART yang lambat.
+    // Sebelumnya soket dibaca pelan-pelan mengikuti UART (~40 KB/s) sehingga jendela TCP terus menutup dan sering macet 10 dtk di tengah potongan.
+    int want = (r.op == OP_GET) ? SyncChunkLen(r.url) : 0;
+    uint8_t* big = nullptr;
+    if (want > 0 && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) > (size_t)want + 24576)
+        big = (uint8_t*)heap_caps_malloc(want, MALLOC_CAP_8BIT);
+    http->SetTimeout(big ? 4000 : 10000);
     http->SetHeader("Accept-Encoding", "identity");
     http->SetHeader("User-Agent", "CYD-Dash/1.0");
     if (r.op == OP_POST) http->SetHeader("Content-Type", "application/json");
     auto opened = http->Open(r.op == OP_POST ? "POST" : "GET", r.url);
-    if (!opened) { OutErr(r.id, "open gagal"); return; }
+    if (!opened) { if (big) heap_caps_free(big); OutErr(r.id, "open gagal"); return; }
     if (r.op == OP_POST) {
         if (!r.body.empty()) {
             auto w = http->Write(r.body.data(), r.body.size());
@@ -161,8 +177,25 @@ void DoHttp(const Req& r) {
         if (!w) { OutErr(r.id, "write gagal"); http->Close(); return; }
     }
     auto status = http->GetStatusCode();
-    if (!status) { OutErr(r.id, "status gagal"); http->Close(); return; }
+    if (!status) { if (big) heap_caps_free(big); OutErr(r.id, "status gagal"); http->Close(); return; }
     uint16_t st = (uint16_t)*status;
+    if (big && st == 200) {
+        int got = 0;
+        while (got < want && !Cancelled(r.id)) {
+            auto n = http->Read((char*)big + got, want - got);
+            if (!n || *n == 0) break;
+            got += (int)*n;
+        }
+        http->Close();
+        if (Cancelled(r.id)) { heap_caps_free(big); return; }
+        if (got != want) { ESP_LOGW(TAG, "potongan tidak lengkap %d/%d", got, want); heap_caps_free(big); OutErr(r.id, "putus"); return; }
+        Out(r.id, K_STATUS, (const uint8_t*)&st, 2);
+        bool pushed = Push(r.id, big, want);
+        heap_caps_free(big);
+        if (!Cancelled(r.id)) { if (pushed) Out(r.id, K_END, nullptr, 0); else OutErr(r.id, "putus"); }
+        return;
+    }
+    if (big) { heap_caps_free(big); big = nullptr; }
 #if CYD_HAVE_RAW_HTTP
     if (r.op == OP_GET && (st == 301 || st == 302 || st == 303 || st == 307 || st == 308)) {
         http->Close();
@@ -200,6 +233,15 @@ void Worker(void*) {
             g_sent = 0;
             ESP_LOGI(TAG, "permintaan %d op=%d %s", r.id, r.op, r.url.c_str());
             g_busy = true;
+            {
+                static bool ht20_done = false;               // kanal 13 lebar 40 MHz (HT40) rawan macet di ESP32-C3; paksa 20 MHz
+                if (!ht20_done) {
+                    wifi_bandwidth_t bw;
+                    if (esp_wifi_get_bandwidth(WIFI_IF_STA, &bw) == ESP_OK && bw != WIFI_BW_HT20)
+                        ESP_LOGI(TAG, "lebar Wi-Fi -> HT20: %s", esp_err_to_name(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20)));
+                    ht20_done = true;
+                }
+            }
             if (r.op != OP_SETTING) esp_wifi_set_ps(WIFI_PS_NONE);   // Wi-Fi hemat daya (modem sleep) membuat sambungan ke HP gagal "No route to host"; sinkron hanya lancar setelah mode YT mematikannya
             if (r.op == OP_GET && r.url.compare(0, 6, "boxmy:") == 0) {            // "boxmy:/sync/list" -> alamat server HP
                 std::string b = CydYt::ServerBase();
