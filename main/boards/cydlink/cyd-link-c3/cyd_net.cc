@@ -7,6 +7,7 @@
 #include "board.h"
 #include "http.h"
 #include "application.h"
+#include "music_mode.h"
 #include <cJSON.h>
 
 #include <esp_log.h>
@@ -56,13 +57,15 @@ std::atomic<uint32_t> g_sent{0};            // total byte data yang sudah didoro
 TaskHandle_t g_task = nullptr;
 std::atomic<bool> g_busy{false};
 
+std::atomic<int> g_fail{0};                 // gagal berturut-turut (potongan/permintaan sinkron)
 void Out(uint8_t id, uint8_t kind, const uint8_t* d, int n) {
+    if (kind == K_END) g_fail = 0;
     uint8_t buf[kChunk + 2];
     buf[0] = id; buf[1] = kind;
     if (n > 0) memcpy(buf + 2, d, n);
     CydLink::GetInstance().SendNet(buf, (uint16_t)(n + 2));
 }
-void OutErr(uint8_t id, const char* why) { Out(id, K_ERR, (const uint8_t*)why, (int)strlen(why)); }
+void OutErr(uint8_t id, const char* why) { g_fail++; Out(id, K_ERR, (const uint8_t*)why, (int)strlen(why)); }
 
 bool Cancelled(uint8_t id) { return g_cancel.load() || g_cur_id.load() != id; }
 
@@ -250,6 +253,12 @@ void Worker(void*) {
             }
             if (r.op == OP_SETTING) DoSetting(r); else DoHttp(r);
             g_busy = false;
+            // Wi-Fi C3 sesekali "tuli" (113 / potongan macet) sampai di-restart; pindah slot yang me-restart C3 selalu memulihkannya. Lakukan otomatis.
+            if (r.op == OP_GET && r.url.find("/sync/") != std::string::npos && g_fail.load() >= 2 && esp_timer_get_time() > 40000000LL) {
+                ESP_LOGW(TAG, "Wi-Fi tuli (%d gagal berturut-turut): restart C3 ke mode ringan", g_fail.load());
+                vTaskDelay(pdMS_TO_TICKS(300));
+                MusicMode::RequestLite();                     // tidak kembali (esp_restart)
+            }
         }
     }
 }
