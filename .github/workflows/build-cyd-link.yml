@@ -17,12 +17,14 @@ jobs:
         env:
           D_SU: ${{ secrets.CYD_DEF_SU }}
           D_SK: ${{ secrets.CYD_DEF_SK }}
-          D_TT: ${{ secrets.CYD_DEF_TT }}
+          D_TT: ${{ secrets.TELEGRAM_TOKEN || secrets.CYD_DEF_TT }}
           D_TC: ${{ secrets.CYD_DEF_TC }}
+          D_WS: ${{ secrets.WIFI_SSID }}
+          D_WP: ${{ secrets.WIFI_PASS }}
         run: |
           f=main/boards/cydlink/cyd-link-c3/cyd_defaults_secret.h
           : > "$f"
-          for k in SU SK TT TC; do
+          for k in SU SK TT TC WS WP; do
             v="D_$k"; printf '#define CYD_DEF_%s "%s"\n' "$k" "${!v}" >> "$f"
           done
       - name: Build

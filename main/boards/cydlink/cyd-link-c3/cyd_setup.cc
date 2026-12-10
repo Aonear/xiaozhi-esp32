@@ -117,6 +117,12 @@ load();
 #ifndef CYD_DEF_TC
 #define CYD_DEF_TC ""
 #endif
+#ifndef CYD_DEF_WS
+#define CYD_DEF_WS ""
+#endif
+#ifndef CYD_DEF_WP
+#define CYD_DEF_WP ""
+#endif
 static const char* DefaultFor(const char* key) {
     if (!strcmp(key, "lo")) return "1";                        // lirik online: aktif
     if (!strcmp(key, "su")) return CYD_DEF_SU;
@@ -132,6 +138,14 @@ std::string CydSetup::Get(const char* key, const char* def) {
 static void Put(const char* key, const std::string& v) {
     Settings s(kNs, true);
     s.SetString(key, v);
+}
+void CydSetup::SeedWifi() {
+    if (!CYD_DEF_WS[0]) return;
+    std::string seeded;
+    { Settings s(kNs, false); seeded = s.GetString("wseed", ""); }
+    if (seeded == CYD_DEF_WS) return;
+    SsidManager::GetInstance().AddSsid(CYD_DEF_WS, CYD_DEF_WP);
+    Put("wseed", CYD_DEF_WS);
 }
 
 // ---------------------------------------------------------------- kirim ke CYD

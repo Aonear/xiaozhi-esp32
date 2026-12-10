@@ -27,6 +27,9 @@
 #include <cstring>
 #include <cJSON.h>
 #include <cstdio>
+#include <vector>
+#include <utility>
+#include <cctype>
 
 #define TAG "CydLinkC3Board"
 
@@ -74,6 +77,22 @@ static void RunDormant() {
 
 static int64_t g_event_us = 0;   // waktu terakhir Boxmy memulai obrolan sendiri
 static int64_t g_lite_hb_us = 0;   // detak terakhir dari slot 2 (mode ringan)
+
+// Kirim perintah JSON ke Apps Script (token dari pengaturan). Pekerjaan berat dijadwalkan di sisi Apps Script, jawabannya cepat.
+static bool AppsPost(const std::vector<std::pair<std::string, std::string>>& kv, int timeout_ms, std::string* err) {
+    std::string url = CydSetup::Get("su", ""), tok = CydSetup::Get("sk", "");
+    if (url.compare(0, 4, "http") != 0 || tok.empty()) { if (err) *err = "Belum diatur (URL/token Apps Script kosong)"; return false; }
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "token", tok.c_str());
+    for (auto& p : kv) cJSON_AddStringToObject(root, p.first.c_str(), p.second.c_str());
+    char* js = cJSON_PrintUnformatted(root);
+    std::string body = js ? js : "{}";
+    if (js) cJSON_free(js);
+    cJSON_Delete(root);
+    bool ok = CydNet::PostJson(url.c_str(), body, timeout_ms);
+    if (!ok && err) *err = "Gagal menghubungi Apps Script";
+    return ok;
+}
 
 class CydLinkC3Board : public WifiBoard {
 private:
@@ -359,6 +378,45 @@ public:
                 bool ok = CydNet::PostJson(url.c_str(), body, 10000);
                 return ok ? ReturnValue(true) : ReturnValue(std::string("Gagal mengirim ke Telegram"));
             });
+        mcp.AddTool("self.cyd.send_telegram_photo",
+            "Send an image from the internet to the user's own Telegram chat. url must be a direct link to an image file (jpg/png/webp). caption is optional text. "
+            "Use it when the user asks to send a picture they found or you found online.",
+            PropertyList({Property("url", kPropertyTypeString), Property("caption", kPropertyTypeString, std::string(""))}),
+            [](const PropertyList& p) -> ReturnValue {
+                std::string u = p["url"].value<std::string>(), c = p["caption"].value<std::string>(), err;
+                if (u.compare(0, 4, "http") != 0) return std::string("URL gambar harus diawali http");
+                if (c.size() > 200) c.resize(200);
+                return AppsPost({{"foto", u}, {"caption", c}}, 12000, &err) ? ReturnValue(true) : ReturnValue(err);
+            });
+        mcp.AddTool("self.cyd.generate_image",
+            "Create a NEW image from a text description with AI (Gemini) and send the result to the user's Telegram. The picture arrives in about one minute, "
+            "so tell the user to check Telegram. prompt = detailed description in any language.",
+            PropertyList({Property("prompt", kPropertyTypeString)}),
+            [](const PropertyList& p) -> ReturnValue {
+                std::string q = p["prompt"].value<std::string>(), err;
+                if (q.size() > 400) q.resize(400);
+                return AppsPost({{"gambar", q}}, 12000, &err) ? ReturnValue(std::string("Diterima. Gambar dikirim ke Telegram sekitar satu menit lagi.")) : ReturnValue(err);
+            });
+        mcp.AddTool("self.cyd.read_telegram_messages",
+            "Read the latest messages (up to 8) the user received on the Telegram bot, newest last. Use it to read, summarize or answer them; reply with send_telegram_message.",
+            PropertyList(),
+            [](const PropertyList&) -> ReturnValue { return CydNet::RecentMessages(); });
+        mcp.AddTool("self.data.read_sheet",
+            "Read the user's Google Sheet tab (default 'tabungan' = savings summary) and return its latest rows as text so you can answer questions about savings, balance or targets. "
+            "Never repeat numbers you did not read here.",
+            PropertyList({Property("tab", kPropertyTypeString, std::string("tabungan"))}),
+            [](const PropertyList& p) -> ReturnValue {
+                std::string url = CydSetup::Get("su", ""), tok = CydSetup::Get("sk", "");
+                if (url.compare(0, 4, "http") != 0 || tok.empty()) return std::string("Belum diatur (URL/token Apps Script kosong)");
+                std::string tab = p["tab"].value<std::string>(), enc;
+                for (unsigned char ch : tab) {
+                    if (isalnum(ch)) enc += (char)ch;
+                    else { char b[4]; snprintf(b, sizeof b, "%%%02X", ch); enc += b; }
+                }
+                std::string full = url + (url.find('?') == std::string::npos ? "?" : "&") + "token=" + tok + "&baca=" + enc, out;
+                if (!CydNet::GetFollow(full.c_str(), out, 3000, 12000)) return std::string("Gagal membaca sheet.");
+                return out.empty() ? std::string("Sheet kosong.") : out;
+            });
         mcp.AddTool("self.cyd.play_youtube",
             "Play a song from YouTube through the dashboard speaker. query = song title and artist (e.g. 'Beanie Chezile') or a YouTube link. "
             "Tell the user what you are about to play; playback starts a few seconds after this conversation turn ends. "
@@ -465,6 +523,7 @@ public:
         g_dormant_magic = 0;
         display_ = new CydDisplay();
         InitializeButtons();
+        CydSetup::SeedWifi();
         InitializeLink();
         InitializeTools();
     }

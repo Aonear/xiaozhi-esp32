@@ -9,6 +9,7 @@
 namespace CydSetup {
     void Request(bool on);                 // aman dipanggil dari tugas UART: pekerjaan berat dijalankan di tugas sendiri
     bool Active();
+    void SeedWifi();                       // Wi-Fi bawaan dari Secrets (sekali; tidak menimpa pilihan nanti)
     void ApplyToCyd();                     // kirim judul, warna, dan status mode pengaturan ke CYD
     std::string Get(const char* key, const char* def = "");   // baca nilai tersimpan (dipakai fitur online di batch berikutnya)
 }

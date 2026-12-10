@@ -15,6 +15,9 @@ namespace CydNet {
     // GET sederhana untuk alat AI (blocking, task sendiri); false jika RAM kurang/gagal.
     bool FetchText(const char* url, std::string& out, size_t cap, int timeout_ms);
     // POST JSON sederhana untuk alat AI (blocking, task sendiri); true kalau status 200. Dipakai mis. kirim pesan Telegram lewat Apps Script.
+    // GET yang mengikuti alihan (302), perlu untuk Apps Script. Hasil teks ke out (maks cap byte). true kalau status akhir 200.
+    bool GetFollow(const char* url, std::string& out, size_t cap, int timeout_ms);
+    std::string RecentMessages();                  // beberapa pesan Telegram terakhir (untuk alat AI)
     bool PostJson(const char* url, const std::string& body, int timeout_ms);
     // GET streaming: isi dikirim potongan demi potongan ke cb (false = berhenti lebih awal). Untuk respons besar (mis. Piped /streams).
     // true kalau status 200 dan semua potongan terbaca atau dihentikan cb.

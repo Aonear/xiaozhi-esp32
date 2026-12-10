@@ -19,6 +19,8 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <atomic>
+#include <mutex>
+#include <vector>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -238,7 +240,7 @@ void Worker(void*) {
             g_busy = true;
             {
                 static bool ht20_done = false;               // kanal 13 lebar 40 MHz (HT40) rawan macet di ESP32-C3; paksa 20 MHz
-                if (!ht20_done) {
+                if (!ht20_done && r.url.find("/sync/") != std::string::npos) {   // hanya untuk sinkron; streaming YouTube tetap pakai lebar penuh
                     wifi_bandwidth_t bw;
                     if (esp_wifi_get_bandwidth(WIFI_IF_STA, &bw) == ESP_OK && bw != WIFI_BW20)
                         ESP_LOGI(TAG, "lebar Wi-Fi -> HT20: %s", esp_err_to_name(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW20)));
@@ -462,10 +464,79 @@ void PostTask(void* a) {
     xSemaphoreGive(j->done);
     vTaskDelete(nullptr);
 }
+struct GfJob { const char* url; std::string* out; size_t cap; int timeout; bool ok; SemaphoreHandle_t done; int status = -1; };
+void GfTask(void* a) {
+    GfJob* j = (GfJob*)a;
+#if CYD_HAVE_RAW_HTTP
+    esp_http_client_config_t cfg = {};
+    cfg.url = j->url;
+    cfg.timeout_ms = j->timeout;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.buffer_size = 2048;
+    cfg.buffer_size_tx = 1024;
+    cfg.user_agent = "CYD-Dash/1.0";
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (c) {
+        int status = 0;
+        bool ok = false;
+        for (int hop = 0; hop < 6; hop++) {
+            if (esp_http_client_open(c, 0) != ESP_OK) break;
+            esp_http_client_fetch_headers(c);
+            status = esp_http_client_get_status_code(c);
+            if (status >= 300 && status < 400) {
+                if (esp_http_client_set_redirection(c) != ESP_OK) break;
+                esp_http_client_close(c);
+                continue;
+            }
+            ok = (status == 200);
+            break;
+        }
+        j->status = status;
+        if (ok) {
+            char buf[512];
+            while (j->out->size() < j->cap) {
+                int n = esp_http_client_read(c, buf, sizeof buf);
+                if (n <= 0) break;
+                j->out->append(buf, n);
+            }
+            j->ok = true;
+        }
+        esp_http_client_close(c);
+        esp_http_client_cleanup(c);
+    }
+#endif
+    xSemaphoreGive(j->done);
+    vTaskDelete(nullptr);
+}
+// pesan Telegram terakhir (untuk alat AI "baca pesan"); dua tugas mengaksesnya
+std::mutex g_inbox_mu;
+std::vector<std::string> g_inbox;
+uint32_t g_inbox_last = 0;
+void InboxPush(uint32_t id, const std::string& line) {
+    std::lock_guard<std::mutex> lk(g_inbox_mu);
+    if (id && id == g_inbox_last) return;
+    g_inbox_last = id;
+    g_inbox.push_back(line.size() > 200 ? line.substr(0, 200) : line);
+    if (g_inbox.size() > 8) g_inbox.erase(g_inbox.begin());
+}
+// kirim perintah ke Apps Script (foto -> edit, /gambar -> buat gambar); hasilnya dikirim Apps Script ke Telegram
+void AppsCmd(const char* field, const std::string& val, const char* field2 = nullptr, const std::string& val2 = "") {
+    std::string url = CydSetup::Get("su", ""), tok = CydSetup::Get("sk", "");
+    if (url.compare(0, 4, "http") != 0 || tok.empty()) return;
+    cJSON* o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "token", tok.c_str());
+    cJSON_AddStringToObject(o, field, val.c_str());
+    if (field2) cJSON_AddStringToObject(o, field2, val2.c_str());
+    char* js = cJSON_PrintUnformatted(o);
+    std::string body = js ? js : "{}";
+    if (js) cJSON_free(js);
+    cJSON_Delete(o);
+    CydNet::PostJson(url.c_str(), body, 12000);
+}
 std::atomic<uint32_t> g_tg_ack{0};
 void TgTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(30000));
-    static char body[3072];
+    static char body[6144];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(10000));
         std::string tok = CydSetup::Get("tt", "");
@@ -502,20 +573,38 @@ void TgTask(void*) {
             cJSON* msg = cJSON_GetObjectItem(first, "message");
             uint32_t id = cJSON_IsNumber(uid) ? (uint32_t)uid->valuedouble : 0;
             if (id) {
-                std::string text, name;
+                std::string text, name, photo_id, photo_cap;
                 bool allowed = true;
                 if (msg) {
                     cJSON* t = cJSON_GetObjectItem(msg, "text");
                     cJSON* fn = cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "from"), "first_name");
                     cJSON* ch = cJSON_GetObjectItem(cJSON_GetObjectItem(msg, "chat"), "id");
                     text = cJSON_IsString(t) ? t->valuestring : "[bukan teks]";
+                    cJSON* ph = cJSON_GetObjectItem(msg, "photo");
+                    cJSON* cap = cJSON_GetObjectItem(msg, "caption");
+                    if (cJSON_IsArray(ph) && cJSON_GetArraySize(ph) > 0) {
+                        cJSON* big = cJSON_GetArrayItem(ph, cJSON_GetArraySize(ph) - 1);
+                        cJSON* fid = cJSON_GetObjectItem(big, "file_id");
+                        photo_id = cJSON_IsString(fid) ? fid->valuestring : "";
+                        photo_cap = cJSON_IsString(cap) ? cap->valuestring : "";
+                        text = "[foto] " + photo_cap;
+                    }
                     name = cJSON_IsString(fn) ? fn->valuestring : "";
                     std::string tc = CydSetup::Get("tc", "");
                     if (!tc.empty() && cJSON_IsNumber(ch) && atoll(tc.c_str()) != (long long)ch->valuedouble) allowed = false;
                 }
                 if (!msg || !allowed) {
                     g_tg_ack = id;                                   // bukan untuk kita: lewati
+                } else if (!photo_id.empty()) {
+                    InboxPush(id, "[foto] " + photo_cap);
+                    g_tg_ack = id;                                   // foto + keterangan: diedit AI lewat Apps Script
+                    AppsCmd("edit", photo_id, "caption", photo_cap.empty() ? std::string("perbaiki dan percantik gambar ini") : photo_cap);
+                } else if (text.rfind("/gambar ", 0) == 0 && text.size() > 8) {
+                    InboxPush(id, text);
+                    g_tg_ack = id;                                   // "/gambar kucing astronot": dibuat AI
+                    AppsCmd("gambar", text.substr(8));
                 } else {
+                    InboxPush(id, name.empty() ? text : name + ": " + text);
                     std::string line = name.empty() ? text : name + ": " + text;
                     if (line.size() > 150) line.resize(150);
                     uint8_t pl[4 + 150];
@@ -572,6 +661,25 @@ void CydNet::OnRequest(const uint8_t* p, uint16_t n) {
     xSemaphoreGive(g_mu);
     g_cancel = true;                         // hentikan permintaan yang sedang berjalan agar yang baru jalan
     xSemaphoreGive(g_wake);
+}
+
+bool CydNet::GetFollow(const char* url, std::string& out, size_t cap, int timeout_ms) {
+    if (esp_get_free_heap_size() < 45000) { ESP_LOGW(TAG, "GetFollow: RAM kurang (%u byte bebas)", (unsigned)esp_get_free_heap_size()); return false; }
+    out.clear();
+    GfJob j{url, &out, cap, timeout_ms, false, xSemaphoreCreateBinary()};
+    if (!j.done) return false;
+    if (xTaskCreate(GfTask, "cyd_gf", 8192, &j, 3, nullptr) != pdPASS) { vSemaphoreDelete(j.done); return false; }
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
+    if (!j.ok) ESP_LOGW(TAG, "GetFollow gagal: status %d", j.status);
+    return j.ok;
+}
+
+std::string CydNet::RecentMessages() {
+    std::lock_guard<std::mutex> lk(g_inbox_mu);
+    std::string o;
+    for (auto& m : g_inbox) { o += m; o += "\n"; }
+    return o.empty() ? std::string("Belum ada pesan Telegram baru.") : o;
 }
 
 bool CydNet::Busy() { return g_busy.load() || g_shot_run.load(); }
