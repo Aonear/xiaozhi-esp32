@@ -1,5 +1,6 @@
 #include "cyd_yt.h"
 #include "cyd_net.h"
+#include "cyd_link.h"
 #include "cyd_setup.h"
 #include "yt_scan.h"
 #include "application.h"
@@ -581,6 +582,7 @@ void CydYt::MusicStart() {
 }
 void CydYt::MusicNext() {                                  // lewati ke lagu serupa berikutnya
     g_skip = true;
+    CydLink::GetInstance().SetPaused(false);
     Application::GetInstance().StopAudioUrl();
     if (g_done) xSemaphoreGive(g_done);
 }

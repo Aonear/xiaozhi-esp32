@@ -137,7 +137,13 @@ private:
             // Ketukan beruntun pada Boxmy jangan memutus obrolan yang baru dimulai oleh kejadian (reaksi sendiri) selama 6 detik.
             if (MusicMode::Lite()) return;
             if (MusicMode::Active()) {                    // mode musik: tombol Berhenti = keluar; ketuk gelembung teks = lagu berikutnya
-                if (action == 1) CydYt::MusicExit(); else CydYt::MusicNext();
+                if (action == 1) CydYt::MusicExit();
+                else if (action == 3) {                    // ketuk karakter: jeda / lanjut
+                    auto& lk = CydLink::GetInstance();
+                    bool np = !lk.Paused();
+                    lk.SetPaused(np);
+                    lk.SendText(1, np ? "Jeda - ketuk karakter untuk lanjut" : "Lanjut");
+                } else CydYt::MusicNext();
                 return;
             }
             if (g_event_us && esp_timer_get_time() - g_event_us < 6LL * 1000000) return;

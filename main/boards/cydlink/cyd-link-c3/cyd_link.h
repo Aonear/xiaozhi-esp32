@@ -37,6 +37,8 @@ public:
 
     // Dipanggil dari tugas audio output: memutar PCM 16-bit mono ke CYD dengan laju real-time
     void AudioWrite(const int16_t* data, int samples, int rate, int volume_percent);
+    void SetPaused(bool p) { paused_ = p; }                // jeda lagu (mode musik): AudioWrite menahan aliran suara
+    bool Paused() const { return paused_; }
 
     // Status yang dipantau tampilan
     std::atomic<uint8_t> emotion{0};
@@ -62,6 +64,7 @@ private:
     std::function<void(const uint8_t*, uint16_t)> net_cb_;
     std::function<void(const uint8_t*, uint16_t)> pet_cb_;
     bool streaming_ = false;
+    volatile bool paused_ = false;
     int64_t play_end_us_ = 0;
 };
 

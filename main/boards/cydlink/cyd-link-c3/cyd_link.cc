@@ -108,6 +108,7 @@ void CydLink::SendCfg(const uint8_t* p, uint16_t n) {
 
 void CydLink::AudioWrite(const int16_t* data, int samples, int rate, int volume_percent) {
     if (!inited_) return;
+    while (paused_) vTaskDelay(pdMS_TO_TICKS(40));          // jeda: tahan di sini; HTTP dan dekoder ikut menunggu
     xSemaphoreTake(audio_mutex_, portMAX_DELAY);
     int64_t now = esp_timer_get_time();
     if (!streaming_ || now > play_end_us_ + 400000) {
