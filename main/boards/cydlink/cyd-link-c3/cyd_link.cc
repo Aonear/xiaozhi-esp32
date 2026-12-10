@@ -72,8 +72,9 @@ void CydLink::Send(uint8_t type, const uint8_t* p, uint16_t n) {
 }
 
 void CydLink::SendState(uint8_t state, uint8_t emo) {
-    uint8_t pl[2] = {state, emo};
-    Send(AIP_STATE, pl, 2);
+    // byte ke-3 (baru): 1 = mode musik YouTube aktif, supaya CYD tahu ketukan karakter berarti "hentikan lagu"
+    uint8_t pl[3] = {state, emo, (uint8_t)((MusicMode::Active() && !MusicMode::Lite()) ? 1 : 0)};
+    Send(AIP_STATE, pl, 3);
 }
 
 void CydLink::SendText(uint8_t role, const char* text) {
