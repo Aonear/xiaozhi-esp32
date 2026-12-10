@@ -6,7 +6,7 @@
    Simpan offline: lagu yang diputar sampai habis disalin ke ~/boxmy_musik sebagai MP3 (butuh ffmpeg) + lirik .lrc (LRCLIB).
    Slot 2 mengambilnya lewat /sync/list, /sync/mp3/<id>, /sync/lrc/<id>, /sync/done/<id>.
    Hanya pustaka standar Python + yt-dlp + ffmpeg."""
-import json, os, queue, re, select, shutil, socket, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
+import html.parser, json, os, queue, re, select, shutil, socket, subprocess, sys, threading, time, unicodedata, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(os.environ.get("BOXMY_PORT", "8787"))
@@ -307,6 +307,117 @@ def enqueue_save(vid, title, src):
     JOBS.put((vid, title, src))
 
 
+# ---------------- e-book dari Telegram: /buku <link> atau /buku <judul + teks> ----------------
+BOOK_MAX = 400_000                                    # batas teks per buku (byte)
+ASCII_MAP = {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "...", "\u00a0": " ", "\u2022": "*"}
+
+
+def ascii_text(t):
+    for a, b in ASCII_MAP.items():
+        t = t.replace(a, b)
+    return unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode()
+
+
+class ArticleText(html.parser.HTMLParser):
+    """Ambil judul + paragraf dari halaman web (abaikan script, menu, iklan)."""
+    SKIP = {"script", "style", "nav", "header", "footer", "aside", "form", "noscript", "svg", "iframe"}
+    BLOCK = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "div", "br", "tr", "article", "section"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.skip = 0
+        self.title = ""
+        self.in_title = False
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "title":
+            self.in_title = True
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        elif tag == "title":
+            self.in_title = False
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        elif not self.skip:
+            self.parts.append(data)
+
+
+def html_to_book(raw):
+    p = ArticleText()
+    p.feed(raw)
+    lines = [re.sub(r"\s+", " ", ln).strip() for ln in "".join(p.parts).split("\n")]
+    lines = [ln for ln in lines if len(ln) >= 3]
+    return re.sub(r"\s+", " ", p.title).strip(), "\n\n".join(lines)
+
+
+def book_make(d):
+    if d.get("url"):
+        url = str(d["url"]).strip()
+        if not re.match(r"^https?://", url):
+            raise ValueError("link tidak valid")
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13) Boxmy"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            ctype = resp.headers.get("Content-Type", "")
+            data = resp.read(2_000_000)
+            m = re.search(r"charset=([\w-]+)", ctype, re.I) or re.search(rb"charset=[\"']?([\w-]+)", data[:4096], re.I)
+            cs = (m.group(1).decode() if isinstance(m.group(1), bytes) else m.group(1)) if m else "utf-8"
+        try:
+            raw = data.decode(cs, "replace")
+        except LookupError:
+            raw = data.decode("utf-8", "replace")
+        if "html" in ctype.lower() or raw.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+            title, text = html_to_book(raw)
+        else:
+            title, text = "", raw
+        if not title:
+            title = re.sub(r"^https?://(www\.)?", "", url)[:40]
+    else:
+        title = str(d.get("title") or "").strip()
+        text = str(d.get("text") or "").strip()
+        if not text:
+            raise ValueError("teks kosong")
+        if not title:
+            title = text.split("\n", 1)[0][:40]
+    title = ascii_text(title).strip()[:60] or "Buku"
+    text = ascii_text(text).replace("\r", "")
+    if len(text.strip()) < 20:
+        raise ValueError("isi terlalu pendek")
+    body = (title + "\n\n" + text).encode("ascii", "ignore")[:BOOK_MAX]
+    return title, body
+
+
+def book_save(title, body):
+    raw = re.sub(r"[^A-Za-z0-9 ]+", " ", title)
+    raw = re.sub(r"\s+", " ", raw).strip()[:28].strip() or "Buku"
+    vid = "bk%08x" % (zlib_crc(body) & 0xFFFFFFFF)
+    name = "BK_" + raw
+    if any(v.get("name") == name for k, v in INDEX.items() if k != vid):
+        name = name[:23] + "_" + vid[2:6]
+    os.makedirs(LIB, exist_ok=True)
+    with open(os.path.join(LIB, name + ".lrc"), "wb") as f:       # slot 2 menyalin lewat jalur "lrc", lalu menamainya /buku/<nama>.txt
+        f.write(body)
+    INDEX[vid] = {"name": name, "title": title, "size": 0, "lrc": len(body), "synced": False, "ok": True}
+    idx_save()
+    log("buku tersimpan:", name, len(body), "byte")
+    return name
+
+
+def zlib_crc(b):
+    import zlib
+    return zlib.crc32(b)
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -383,6 +494,26 @@ class H(BaseHTTPRequestHandler):
                 return self.send_text("tidak ada", 404)
             return
         self.send_text("tidak ada", 404)
+
+    def do_POST(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path != "/book/add":
+            return self.send_text("tidak ada", 404)
+        wake_touch()
+        try:
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            if n <= 0 or n > 600_000:
+                return self.send_text("ukuran salah", 400)
+            d = json.loads(self.rfile.read(n).decode("utf-8", "replace"))
+        except Exception:
+            return self.send_text("json salah", 400)
+        try:
+            title, body = book_make(d)
+            name = book_save(title, body)
+        except Exception as e:
+            log("buku gagal:", e)
+            return self.send_text("gagal: %s" % e, 500)
+        self.send_text("ok " + name)
 
     def do_GET(self):
         if self.path.startswith("/sync"):
