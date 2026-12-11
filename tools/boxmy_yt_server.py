@@ -413,6 +413,40 @@ def book_save(title, body):
     return name
 
 
+def apps_book_poll():
+    """/buku dari Telegram: C3 menitipkan ke antrean Apps Script (tanpa perlu menemukan server di LAN), server ini mengambilnya.
+    Butuh berkas ~/.boxmy_apps berisi 2 baris: URL Apps Script, lalu token (JANGAN dimasukkan ke GitHub)."""
+    cfg = os.path.join(os.path.expanduser("~"), ".boxmy_apps")
+    if not os.path.exists(cfg):
+        log("antrean /buku Telegram nonaktif (buat ~/.boxmy_apps: baris 1 URL Apps Script, baris 2 token)")
+        return
+    lines = [x.strip() for x in open(cfg, encoding="utf-8").read().splitlines() if x.strip()]
+    if len(lines) < 2:
+        log("~/.boxmy_apps harus 2 baris: URL lalu token")
+        return
+    url, tok = lines[0], lines[1]
+    log("antrean /buku Telegram aktif")
+    while True:
+        try:
+            q = urllib.parse.urlencode({"token": tok, "buku": "next"})
+            with urllib.request.urlopen(url + ("&" if "?" in url else "?") + q, timeout=40) as r:
+                job = json.loads(r.read().decode("utf-8", "replace") or "{}")
+            if job and (job.get("url") or job.get("text")):
+                try:
+                    title, body = book_make(job)
+                    name = book_save(title, body)
+                    msg = "Buku '%s' disimpan di HP. Di slot 2 ketuk Sinkron untuk memasukkannya ke SD (folder /buku)." % name[3:]
+                except Exception as e:
+                    log("buku gagal:", e)
+                    msg = "Gagal membuat buku: %s" % e
+                req = urllib.request.Request(url, data=json.dumps({"token": tok, "pesan": msg}).encode(), headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=40).read()
+                continue
+        except Exception as e:
+            log("cek antrean buku gagal:", e)
+        time.sleep(20)
+
+
 def zlib_crc(b):
     import zlib
     return zlib.crc32(b)
@@ -608,6 +642,7 @@ if __name__ == "__main__":
         threading.Thread(target=beacon, daemon=True).start()
     if WAKE == "always" and shutil.which("termux-wake-lock"):
         subprocess.run(["termux-wake-lock"], capture_output=True)
+    threading.Thread(target=apps_book_poll, daemon=True).start()
     threading.Thread(target=wake_loop, daemon=True).start()
     threading.Thread(target=keepalive, daemon=True).start()
     try:

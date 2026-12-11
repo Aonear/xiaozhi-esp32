@@ -533,30 +533,6 @@ void AppsCmd(const char* field, const std::string& val, const char* field2 = nul
     cJSON_Delete(o);
     CydNet::PostJson(url.c_str(), body, 12000);
 }
-// "/buku <link>" atau "/buku <judul><baris baru><teks>": kirim ke server Boxmy di HP, yang membuat e-book .txt untuk slot 2
-void BookCmd(const std::string& rest) {
-    std::string base = CydYt::ServerBase();
-    if (base.empty()) { AppsCmd("pesan", "Server HP (Termux) tidak ditemukan. Nyalakan server Boxmy di HP lalu kirim ulang."); return; }
-    size_t a = rest.find_first_not_of(" \n\t");
-    std::string t = a == std::string::npos ? "" : rest.substr(a);
-    if (t.empty()) return;
-    cJSON* o = cJSON_CreateObject();
-    if (t.compare(0, 4, "http") == 0) {
-        size_t e = t.find_first_of(" \n\t");
-        cJSON_AddStringToObject(o, "url", t.substr(0, e).c_str());
-    } else {
-        size_t nl = t.find('\n');
-        cJSON_AddStringToObject(o, "title", nl == std::string::npos ? "" : t.substr(0, nl).c_str());
-        cJSON_AddStringToObject(o, "text", nl == std::string::npos ? t.c_str() : t.substr(nl + 1).c_str());
-    }
-    char* js = cJSON_PrintUnformatted(o);
-    std::string body = js ? js : "{}";
-    if (js) cJSON_free(js);
-    cJSON_Delete(o);
-    bool ok = CydNet::PostJson((base + "/book/add").c_str(), body, 25000);
-    AppsCmd("pesan", ok ? "Buku diterima dan disimpan di HP. Di slot 2 ketuk Sinkron untuk memasukkannya ke SD (folder /buku)."
-                        : "Gagal menyimpan buku. Cek link-nya atau server di HP.");
-}
 std::atomic<uint32_t> g_tg_ack{0};
 void TgTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(30000));
@@ -598,7 +574,7 @@ void TgTask(void*) {
             cJSON* msg = cJSON_GetObjectItem(first, "message");
             uint32_t id = cJSON_IsNumber(uid) ? (uint32_t)uid->valuedouble : 0;
             if (id) {
-                std::string text, name, photo_id, photo_cap;
+                std::string text, name, photo_id, photo_cap, vid_id;
                 bool allowed = true;
                 if (msg) {
                     cJSON* t = cJSON_GetObjectItem(msg, "text");
@@ -614,6 +590,22 @@ void TgTask(void*) {
                         photo_cap = cJSON_IsString(cap) ? cap->valuestring : "";
                         text = "[foto] " + photo_cap;
                     }
+                    if (photo_id.empty()) {                          // video (juga animasi / video bulat / dokumen video) -> antrean hitung trafik (Colab YOLO)
+                        cJSON* v = cJSON_GetObjectItem(msg, "video");
+                        if (!v) v = cJSON_GetObjectItem(msg, "animation");
+                        if (!v) v = cJSON_GetObjectItem(msg, "video_note");
+                        if (!v) {
+                            cJSON* d = cJSON_GetObjectItem(msg, "document");
+                            cJSON* mt = d ? cJSON_GetObjectItem(d, "mime_type") : nullptr;
+                            if (d && cJSON_IsString(mt) && strncmp(mt->valuestring, "video/", 6) == 0) v = d;
+                        }
+                        cJSON* vf = v ? cJSON_GetObjectItem(v, "file_id") : nullptr;
+                        if (cJSON_IsString(vf)) {
+                            vid_id = vf->valuestring;
+                            photo_cap = cJSON_IsString(cap) ? cap->valuestring : "";
+                            text = "[video] " + photo_cap;
+                        }
+                    }
                     name = cJSON_IsString(fn) ? fn->valuestring : "";
                     std::string tc = CydSetup::Get("tc", "");
                     if (!tc.empty() && cJSON_IsNumber(ch) && atoll(tc.c_str()) != (long long)ch->valuedouble) allowed = false;
@@ -624,10 +616,14 @@ void TgTask(void*) {
                     InboxPush(id, "[foto] " + photo_cap);
                     g_tg_ack = id;                                   // foto + keterangan: diedit AI lewat Apps Script
                     AppsCmd("edit", photo_id, "caption", photo_cap.empty() ? std::string("perbaiki dan percantik gambar ini") : photo_cap);
+                } else if (!vid_id.empty()) {
+                    InboxPush(id, "[video] " + photo_cap);
+                    g_tg_ack = id;                                   // video: masuk antrean, diproses notebook Colab (hitung kendaraan)
+                    AppsCmd("video", vid_id, "caption", photo_cap);
                 } else if (text.rfind("/buku", 0) == 0 && text.size() > 6) {
                     InboxPush(id, "[buku] " + text.substr(0, 60));
                     g_tg_ack = id;                                   // e-book dari link atau teks
-                    BookCmd(text.substr(5));
+                    AppsCmd("buku", text.substr(5));                 // lewat antrean Apps Script; server HP mengambilnya sendiri
                 } else if (text.rfind("/gambar ", 0) == 0 && text.size() > 8) {
                     InboxPush(id, text);
                     g_tg_ack = id;                                   // "/gambar kucing astronot": dibuat AI
