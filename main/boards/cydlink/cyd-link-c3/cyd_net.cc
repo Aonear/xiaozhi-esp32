@@ -567,6 +567,7 @@ void TgTask(void*) {
         if (tok.empty()) continue;
         if (g_busy.load() || g_shot_run.load()) continue;
         if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) continue;   // jangan ganggu percakapan AI
+        if (Application::GetInstance().IsAudioUrlPlaying() || MusicMode::Active()) continue;   // saat lagu/film jalan, jangan rebut WiFi (suara putus-putus)
         uint32_t ack = g_tg_ack.load();
         char url[256];
         if (ack > 0) snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/getUpdates?limit=1&timeout=0&offset=%u", tok.c_str(), (unsigned)(ack + 1));

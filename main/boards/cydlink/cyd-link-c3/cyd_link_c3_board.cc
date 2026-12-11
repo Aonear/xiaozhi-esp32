@@ -162,7 +162,7 @@ private:
             if (item == 3) CydSetup::Request(val != 0);            // mode pengaturan (hotspot CYD-Setup)
             else if (item == 7) {                                  // detak dari slot 2: C3 masuk mode ringan (tanpa asisten suara) agar RAM lega untuk sinkron lagu/lirik
                 g_lite_hb_us = esp_timer_get_time();
-                if (!MusicMode::Active() && !CydSetup::Active() && !CydYt::Busy()) {
+                if (!MusicMode::Lite() && !CydSetup::Active() && (MusicMode::Active() || !CydYt::Busy())) {   // lagu/film YouTube juga harus berhenti saat CYD pindah ke slot 2
                     ESP_LOGW(TAG, "Slot 2 terdeteksi: restart ke mode ringan");
                     vTaskDelay(pdMS_TO_TICKS(300));
                     MusicMode::RequestLite();                      // tidak kembali (esp_restart)
