@@ -425,6 +425,7 @@ public:
             });
         mcp.AddTool("self.cyd.play_youtube",
             "Play a song from YouTube through the dashboard speaker. query = song title and artist (e.g. 'Beanie Chezile') or a YouTube link. "
+            "If the user asks for a random, any, surprise or unspecified song (or just says play music), choose one well-known song yourself and call this tool immediately: do NOT search the web and do NOT ask which song. "
             "Tell the user what you are about to play; playback starts a few seconds after this conversation turn ends. "
             "May fail if the third-party service is down; then say so honestly.",
             PropertyList({Property("query", kPropertyTypeString)}),
