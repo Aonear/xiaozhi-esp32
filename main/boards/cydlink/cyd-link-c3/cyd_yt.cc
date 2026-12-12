@@ -456,6 +456,13 @@ void MusicTask(void*) {
         if (DirectSearch(query, id, title)) break;
         vTaskDelay(pdMS_TO_TICKS(2000));
     }
+    if (id.empty()) {                                      // pencarian langsung ke YouTube gagal: minta server HP (Termux) yang mencari
+        std::string su, st;
+        if (ResolveViaServer(query, su, st)) {
+            size_t k = su.rfind("/a/");
+            if (k != std::string::npos) { id = su.substr(k + 3); if (title.empty()) title = st; ESP_LOGI(TAG, "pencarian lewat server HP: %s", id.c_str()); }
+        }
+    }
     if (id.empty()) MusicQuit("Lagu tidak ditemukan");
     { std::string h = MusicMode::History(); size_t a = 0;      // pulihkan riwayat dari restart sebelumnya
       while (a < h.size()) { size_t c = h.find(',', a); if (c == std::string::npos) c = h.size(); if (c > a) g_hist.push_back(h.substr(a, c - a)); a = c + 1; } }
